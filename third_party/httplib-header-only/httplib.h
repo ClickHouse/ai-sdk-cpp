@@ -10406,7 +10406,11 @@ SSLClient::verify_host_with_subject_alt_name(X509 *server_cert) const {
       if (val->type == type) {
         auto name =
             reinterpret_cast<const char *>(ASN1_STRING_get0_data(val->d.ia5));
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+        auto name_len = ASN1_STRING_get_length(val->d.ia5);
+#else
         auto name_len = static_cast<size_t>(ASN1_STRING_length(val->d.ia5));
+#endif
 
         switch (type) {
         case GEN_DNS: dsn_matched = check_host_name(name, name_len); break;
