@@ -3,6 +3,7 @@
 
 // Include the Anthropic client headers
 #include "ai/anthropic.h"
+#include "ai/errors.h"
 #include "ai/types/generate_options.h"
 #include "ai/types/stream_options.h"
 
@@ -88,6 +89,70 @@ TEST_F(AnthropicClientTest, ConstructorWithCustomRetryConfig) {
 
   EXPECT_TRUE(client.is_valid());
   EXPECT_EQ(client.get_base_url(), "https://api.anthropic.com");
+}
+
+// Authentication Scheme Tests
+TEST_F(AnthropicClientTest, ApiKeyIsSentInXApiKeyHeader) {
+  ai::anthropic::AnthropicClient client("sk-ant-test",
+                                        "https://api.anthropic.com");
+
+  EXPECT_EQ(client.get_auth_header_name(), "x-api-key");
+  EXPECT_EQ(client.get_auth_header_prefix(), "");
+
+  ai::anthropic::AnthropicClient explicit_client(
+      "sk-ant-test", "https://api.anthropic.com",
+      ai::anthropic::AuthScheme::kApiKey);
+
+  EXPECT_EQ(explicit_client.get_auth_header_name(), "x-api-key");
+  EXPECT_EQ(explicit_client.get_auth_header_prefix(), "");
+}
+
+TEST_F(AnthropicClientTest, AuthTokenIsSentAsBearer) {
+  ai::anthropic::AnthropicClient client(
+      "token-123", "https://api.anthropic.com",
+      ai::anthropic::AuthScheme::kBearerToken);
+
+  EXPECT_TRUE(client.is_valid());
+  EXPECT_EQ(client.get_api_key(), "token-123");
+  EXPECT_EQ(client.get_base_url(), "https://api.anthropic.com");
+  EXPECT_EQ(client.get_auth_header_name(), "Authorization");
+  EXPECT_EQ(client.get_auth_header_prefix(), "Bearer ");
+}
+
+TEST_F(AnthropicClientTest, BearerTokenHeadersKeepTheApiVersion) {
+  // The headers of a request are built from the configuration of the client:
+  // with a bearer token there is an `Authorization` header and no `x-api-key`.
+  providers::ProviderConfig config;
+  config.api_key = "token-123";
+  config.auth_header_name = "Authorization";
+  config.auth_header_prefix = "Bearer ";
+  config.extra_headers = {{"anthropic-version", "2023-06-01"}};
+
+  ai::anthropic::AnthropicRequestBuilder builder;
+  auto headers = builder.build_headers(config);
+
+  ASSERT_EQ(headers.count("Authorization"), 1U);
+  EXPECT_EQ(headers.find("Authorization")->second, "Bearer token-123");
+  EXPECT_EQ(headers.count("x-api-key"), 0U);
+  ASSERT_EQ(headers.count("anthropic-version"), 1U);
+  EXPECT_EQ(headers.find("anthropic-version")->second, "2023-06-01");
+}
+
+TEST_F(AnthropicClientTest, CreateClientWithAuthToken) {
+  auto client = ai::anthropic::create_client_with_auth_token(
+      "token-123", "http://localhost:8080");
+
+  EXPECT_TRUE(client.is_valid());
+  EXPECT_EQ(client.provider_name(), "anthropic");
+
+  auto default_url_client =
+      ai::anthropic::create_client_with_auth_token("token-123");
+  EXPECT_THAT(default_url_client.config_info(),
+              testing::HasSubstr("https://api.anthropic.com"));
+
+  // No fallback to an environment variable: an empty token is an error.
+  EXPECT_THROW(ai::anthropic::create_client_with_auth_token(""),
+               ai::ConfigurationError);
 }
 
 // Model Support Tests

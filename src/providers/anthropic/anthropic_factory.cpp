@@ -55,6 +55,15 @@ Client create_client(const std::string& api_key,
       retry_config));
 }
 
+Client create_client_with_auth_token(const std::string& auth_token,
+                                     const std::string& base_url) {
+  if (auth_token.empty()) {
+    throw ConfigurationError("The auth token of the Anthropic client is empty");
+  }
+  return Client(std::make_unique<AnthropicClient>(
+      auth_token, get_base_url_or_default(base_url), AuthScheme::kBearerToken));
+}
+
 std::optional<Client> try_create_client() {
   auto api_key = utils::non_empty_env("ANTHROPIC_API_KEY");
   if (!api_key) {

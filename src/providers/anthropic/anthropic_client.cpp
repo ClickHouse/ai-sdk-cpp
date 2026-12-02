@@ -14,26 +14,42 @@ namespace anthropic {
 
 AnthropicClient::AnthropicClient(const std::string& api_key,
                                  const std::string& base_url)
-    : AnthropicClient(api_key, base_url, std::optional<retry::RetryConfig>{}) {}
+    : AnthropicClient(api_key,
+                      base_url,
+                      AuthScheme::kApiKey,
+                      std::optional<retry::RetryConfig>{}) {}
 
 AnthropicClient::AnthropicClient(const std::string& api_key,
                                  const std::string& base_url,
                                  const retry::RetryConfig& retry_config)
     : AnthropicClient(api_key,
                       base_url,
+                      AuthScheme::kApiKey,
                       std::optional<retry::RetryConfig>(retry_config)) {}
 
-AnthropicClient::AnthropicClient(const std::string& api_key,
+AnthropicClient::AnthropicClient(const std::string& credential,
                                  const std::string& base_url,
+                                 AuthScheme auth_scheme)
+    : AnthropicClient(credential,
+                      base_url,
+                      auth_scheme,
+                      std::optional<retry::RetryConfig>{}) {}
+
+AnthropicClient::AnthropicClient(const std::string& credential,
+                                 const std::string& base_url,
+                                 AuthScheme auth_scheme,
                                  std::optional<retry::RetryConfig> retry_config)
     : BaseProviderClient(
           providers::ProviderConfig{
-              .api_key = api_key,
+              .api_key = credential,
               .base_url = base_url,
               .completions_endpoint_path = "/v1/messages",
               .embeddings_endpoint_path = "/v1/embeddings",
-              .auth_header_name = "x-api-key",
-              .auth_header_prefix = "",
+              .auth_header_name = auth_scheme == AuthScheme::kBearerToken
+                                      ? "Authorization"
+                                      : "x-api-key",
+              .auth_header_prefix =
+                  auth_scheme == AuthScheme::kBearerToken ? "Bearer " : "",
               .extra_headers = {{"anthropic-version", "2023-06-01"}},
               .retry_config = retry_config},
           std::make_unique<AnthropicRequestBuilder>(),

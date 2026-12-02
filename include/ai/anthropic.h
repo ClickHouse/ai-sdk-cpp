@@ -67,6 +67,20 @@ Client create_client(const std::string& api_key,
                      const std::string& base_url,
                      const retry::RetryConfig& retry_config);
 
+/// Create an Anthropic client that authenticates with a bearer token instead
+/// of an API key. The token is sent as `Authorization: Bearer <token>`: this is
+/// how the Anthropic API takes an OAuth access token (what the
+/// `ANTHROPIC_AUTH_TOKEN` environment variable of the official SDKs holds), and
+/// how an LLM gateway in front of it usually takes a token of its own. An API
+/// key is not accepted this way: use `create_client` for it.
+/// @param auth_token Bearer token; must not be empty (there is no fallback to
+/// an environment variable)
+/// @param base_url Custom base URL; the default one when empty
+/// @return Configured Anthropic client
+/// @throws ConfigurationError if the token is empty
+Client create_client_with_auth_token(const std::string& auth_token,
+                                     const std::string& base_url = "");
+
 /// Try to create an Anthropic client using environment variables
 /// Reads API key from ANTHROPIC_API_KEY environment variable
 /// @return Optional client - has value if environment variable is set, empty
