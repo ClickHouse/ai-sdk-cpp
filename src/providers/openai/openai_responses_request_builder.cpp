@@ -43,10 +43,14 @@ std::map<std::string, std::string> function_call_item_ids(
 
 /// Append the items of an assistant turn in their original order: text as
 /// assistant messages, tool calls as `function_call` items, and the replayed
-/// provider items (`reasoning`) verbatim.
+/// provider items (`reasoning`) verbatim. A message that the parser recorded a
+/// `phase` for is replayed as a message of its own with that phase: without it
+/// a preamble before tool calls can be taken for the final answer.
 void append_assistant_items(const Message& message, nlohmann::json& input) {
   const auto item_ids = function_call_item_ids(message);
   std::string pending_text;
+  // The phase of the message whose text is the next text part.
+  std::optional<std::string> next_phase;
   const auto flush_text = [&]() {
     if (!pending_text.empty()) {
       input.push_back(
@@ -57,9 +61,18 @@ void append_assistant_items(const Message& message, nlohmann::json& input) {
 
   for (const auto& part : message.content) {
     if (const auto* text_part = std::get_if<TextContentPart>(&part)) {
-      pending_text += text_part->text;
+      if (next_phase) {
+        flush_text();
+        auto item = make_text_message(kMessageRoleAssistant, text_part->text);
+        item["phase"] = std::move(*next_phase);
+        next_phase.reset();
+        input.push_back(std::move(item));
+      } else {
+        pending_text += text_part->text;
+      }
     } else if (const auto* tool_call =
                    std::get_if<ToolCallContentPart>(&part)) {
+      next_phase.reset();
       flush_text();
       nlohmann::json item{{"type", "function_call"},
                           {"call_id", tool_call->id},
@@ -76,7 +89,17 @@ void append_assistant_items(const Message& message, nlohmann::json& input) {
           provider_part->data.value("type", "") == "function_call") {
         continue;
       }
+      next_phase.reset();
       flush_text();
+      // The record of a message is not an item: it says what the phase of the
+      // message in the next text part is.
+      if (provider_part->data.value("type", "") == "message") {
+        if (const auto phase = provider_part->data.find("phase");
+            phase != provider_part->data.end() && phase->is_string()) {
+          next_phase = phase->get<std::string>();
+        }
+        continue;
+      }
       input.push_back(provider_part->data);
     }
   }
@@ -141,7 +164,7 @@ nlohmann::json OpenAIResponsesRequestBuilder::build_request_json(
                          {"input", build_input(options)},
                          // Stateless: every request replays the whole
                          // conversation, so nothing has to be stored.
-                         {"store", false}};
+                         {"store", options.store.value_or(false)}};
 
   if (!options.system.empty()) {
     request["instructions"] = options.system;

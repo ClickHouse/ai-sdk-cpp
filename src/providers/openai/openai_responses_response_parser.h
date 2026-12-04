@@ -15,9 +15,10 @@ namespace openai {
 ///
 /// The assistant turn is returned in `response_messages` with its items in
 /// their original order: text as `TextContentPart`, function calls as
-/// `ToolCallContentPart`, and the items that have to be replayed verbatim
-/// (`reasoning`, and the item IDs of the function calls) as
-/// `ProviderContentPart`s named `kResponsesProviderName`.
+/// `ToolCallContentPart`, and what has to be replayed along with them (the
+/// `reasoning` items, the item IDs of the function calls, and the `phase` of a
+/// message, right before its text) as `ProviderContentPart`s named
+/// `kResponsesProviderName`.
 class OpenAIResponsesResponseParser : public OpenAIResponseParser {
  public:
   GenerateResult parse_success_completion_response(

@@ -54,6 +54,24 @@ nlohmann::json make_tool_call_response() {
             {"total_tokens", 105}}}};
 }
 
+/// A preamble before a tool call: a message of the `commentary` phase, then
+/// the reasoning and the call.
+nlohmann::json make_preamble_and_tool_call_response() {
+  auto response = make_tool_call_response();
+  response["output"].insert(
+      response["output"].begin(),
+      nlohmann::json{{"id", "msg_1"},
+                     {"type", "message"},
+                     {"role", "assistant"},
+                     {"status", "completed"},
+                     {"phase", "commentary"},
+                     {"content",
+                      {{{"type", "output_text"},
+                        {"text", "Let me look."},
+                        {"annotations", nlohmann::json::array()}}}}});
+  return response;
+}
+
 }  // namespace
 
 // Request building
@@ -211,6 +229,103 @@ TEST(OpenAIResponsesRequestTest, ReplaysToolRoundTripWithReasoningInOrder) {
                                       {"output", R"({"temperature":72})"}}));
 }
 
+TEST(OpenAIResponsesRequestTest, ReplaysThePhaseOfAssistantMessages) {
+  openai::OpenAIResponsesResponseParser parser;
+  auto first_step = parser.parse_success_completion_response(
+      make_preamble_and_tool_call_response());
+  ASSERT_EQ(first_step.response_messages.size(), 1u);
+
+  const nlohmann::json answer_response = {
+      {"id", "resp_2"},
+      {"status", "completed"},
+      {"output",
+       {{{"id", "msg_2"},
+         {"type", "message"},
+         {"role", "assistant"},
+         {"status", "completed"},
+         {"phase", "final_answer"},
+         {"content",
+          {{{"type", "output_text"},
+            {"text", "It is warm."},
+            {"annotations", nlohmann::json::array()}}}}}}}};
+  auto second_step = parser.parse_success_completion_response(answer_response);
+  ASSERT_EQ(second_step.response_messages.size(), 1u);
+  // The text of the turn is the text of the message, as without a phase.
+  EXPECT_EQ(second_step.text, "It is warm.");
+  EXPECT_EQ(second_step.response_messages[0].get_text(), "It is warm.");
+
+  Messages conversation = {Message::user("Weather in Paris?")};
+  conversation.push_back(first_step.response_messages[0]);
+  conversation.push_back(Message::tool_results(
+      {ToolResultContentPart("call_1", {{"temperature", 72}})}));
+  conversation.push_back(second_step.response_messages[0]);
+  conversation.push_back(Message::user("And tomorrow?"));
+
+  openai::OpenAIResponsesRequestBuilder builder;
+  GenerateOptions options(openai::models::kGpt62Sol, std::move(conversation));
+  const auto input = builder.build_request_json(options)["input"];
+
+  // Each message comes back with its phase, in its place among the items:
+  // without it a preamble can be taken for the answer.
+  ASSERT_EQ(input.size(), 7u);
+  EXPECT_EQ(input[0]["role"], "user");
+  EXPECT_EQ(input[1], nlohmann::json({{"type", "message"},
+                                      {"role", "assistant"},
+                                      {"phase", "commentary"},
+                                      {"content", "Let me look."}}));
+  EXPECT_EQ(input[2], kReasoningItem);
+  EXPECT_EQ(input[3]["type"], "function_call");
+  EXPECT_EQ(input[4]["type"], "function_call_output");
+  EXPECT_EQ(input[5], nlohmann::json({{"type", "message"},
+                                      {"role", "assistant"},
+                                      {"phase", "final_answer"},
+                                      {"content", "It is warm."}}));
+  EXPECT_EQ(input[6]["role"], "user");
+  EXPECT_FALSE(input[6].contains("phase"));
+}
+
+TEST(OpenAIResponsesRequestTest, MessagesWithoutPhaseStayAsTheyWere) {
+  // A message that the provider gave no phase gets none, also next to one
+  // that has a phase, and a phase whose text is gone is not given to the text
+  // that follows.
+  Messages conversation = {
+      Message::user("Hi"),
+      Message(
+          kMessageRoleAssistant,
+          {TextContentPart("One. "), TextContentPart("Two."),
+           ProviderContentPart(openai::kResponsesProviderName,
+                               {{"type", "message"}, {"phase", "commentary"}}),
+           TextContentPart("Three."), TextContentPart("Four."),
+           ProviderContentPart(openai::kResponsesProviderName,
+                               {{"type", "message"}, {"phase", "commentary"}}),
+           ToolCallContentPart("call_9", "weather", {{"location", "Rome"}}),
+           TextContentPart("Five.")})};
+
+  openai::OpenAIResponsesRequestBuilder builder;
+  GenerateOptions options(openai::models::kGpt62Sol, std::move(conversation));
+  const auto input = builder.build_request_json(options)["input"];
+
+  ASSERT_EQ(input.size(), 6u);
+  EXPECT_EQ(input[1]["content"], "One. Two.");
+  EXPECT_FALSE(input[1].contains("phase"));
+  EXPECT_EQ(input[2]["content"], "Three.");
+  EXPECT_EQ(input[2]["phase"], "commentary");
+  EXPECT_EQ(input[3]["content"], "Four.");
+  EXPECT_FALSE(input[3].contains("phase"));
+  EXPECT_EQ(input[4]["type"], "function_call");
+  EXPECT_EQ(input[5]["content"], "Five.");
+  EXPECT_FALSE(input[5].contains("phase"));
+}
+
+TEST(OpenAIResponsesRequestTest, StoresOnlyWhenTheCallerSays) {
+  openai::OpenAIResponsesRequestBuilder builder;
+  GenerateOptions options(openai::models::kGpt62Sol, "Hello");
+  EXPECT_EQ(builder.build_request_json(options)["store"], false);
+
+  options.store = true;
+  EXPECT_EQ(builder.build_request_json(options)["store"], true);
+}
+
 TEST(OpenAIResponsesRequestTest, BuildsFunctionCallsFromPlainMessages) {
   // Messages built by hand (or by another provider) carry no provider parts.
   Messages conversation = {
@@ -310,6 +425,28 @@ TEST(OpenAIResponsesParserTest, ParsesFunctionCallsAndKeepsReasoning) {
   EXPECT_EQ(reasoning->data, kReasoningItem);
   ASSERT_EQ(turn.get_tool_calls().size(), 1u);
   EXPECT_EQ(turn.get_tool_calls()[0].id, "call_1");
+}
+
+TEST(OpenAIResponsesParserTest, KeepsThePhaseOfAMessageBeforeItsText) {
+  openai::OpenAIResponsesResponseParser parser;
+  const auto result = parser.parse_success_completion_response(
+      make_preamble_and_tool_call_response());
+
+  ASSERT_TRUE(result.is_success()) << result.error_message();
+  EXPECT_EQ(result.text, "Let me look.");
+  ASSERT_EQ(result.response_messages.size(), 1u);
+  const auto& turn = result.response_messages[0];
+
+  // The phase, the text, the reasoning, the item of the call, the call.
+  ASSERT_EQ(turn.content.size(), 5u);
+  const auto* phase = std::get_if<ProviderContentPart>(&turn.content[0]);
+  ASSERT_NE(phase, nullptr);
+  EXPECT_EQ(phase->provider, openai::kResponsesProviderName);
+  EXPECT_EQ(phase->data,
+            nlohmann::json({{"type", "message"}, {"phase", "commentary"}}));
+  const auto* text = std::get_if<TextContentPart>(&turn.content[1]);
+  ASSERT_NE(text, nullptr);
+  EXPECT_EQ(text->text, "Let me look.");
 }
 
 TEST(OpenAIResponsesParserTest, MapsIncompleteAndFailedStatuses) {
