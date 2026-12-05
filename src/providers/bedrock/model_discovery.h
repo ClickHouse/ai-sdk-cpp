@@ -8,15 +8,10 @@
 #include <string>
 #include <vector>
 
-// Forward declarations for AWS SDK types
-namespace Aws {
-namespace Bedrock {
-class BedrockClient;
-}
-}  // namespace Aws
-
 namespace ai {
 namespace bedrock {
+
+class ControlPlaneClient;
 
 /// Lists the foundation models available in a Region
 class ModelDiscovery {
@@ -53,7 +48,7 @@ class ModelDiscovery {
   /// Initialize the Bedrock client
   void initialize_client(const BedrockConfig& config);
 
-  std::shared_ptr<Aws::Bedrock::BedrockClient> client_;
+  std::shared_ptr<ControlPlaneClient> client_;
   std::string region_;
 };
 

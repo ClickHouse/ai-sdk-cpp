@@ -12,8 +12,10 @@
 #include <set>
 #include <stdexcept>
 
-#include <aws/bedrock/BedrockClient.h>
+#include <aws/bedrock/BedrockAwsBearerTokenIdentityResolver.h>
 #include <aws/bedrock/BedrockClientConfiguration.h>
+#include <aws/bedrock/BedrockEndpointProvider.h>
+#include <aws/bedrock/BedrockErrorMarshaller.h>
 #include <aws/bedrock/model/ListFoundationModelsRequest.h>
 #include <aws/bedrock/model/ListFoundationModelsResult.h>
 #include <aws/bedrock/model/ListInferenceProfilesRequest.h>
@@ -21,11 +23,127 @@
 #include <aws/core/Aws.h>
 #include <aws/core/auth/AWSCredentialsProviderChain.h>
 #include <aws/core/client/ClientConfiguration.h>
+#include <aws/core/http/HttpClientFactory.h>
+#include <smithy/client/AwsSmithyClient.h>
+#include <smithy/client/serializer/JsonOutcomeSerializer.h>
+#include <smithy/identity/auth/built-in/BearerTokenAuthScheme.h>
+#include <smithy/identity/auth/built-in/GenericAuthSchemeResolver.h>
+#include <smithy/identity/auth/built-in/SigV4AuthScheme.h>
+#include <smithy/identity/resolver/built-in/AwsCredentialsProviderIdentityResolver.h>
 
 namespace ai {
 namespace bedrock {
 
 namespace {
+
+// The name that the AWS SDK gives to the service. The endpoint settings of
+// the environment and of the profile are looked up by it
+// (`AWS_ENDPOINT_URL_BEDROCK`). An array of its own:
+// `Aws::Bedrock::SERVICE_NAME` is defined together with
+// `Aws::Bedrock::BedrockClient`.
+const char kControlPlaneServiceName[] = "bedrock";
+const char kControlPlaneAllocationTag[] = "BedrockModelDiscovery";
+
+}  // namespace
+
+/// The two operations of the control plane of Bedrock that the provider calls.
+///
+/// `Aws::Bedrock::BedrockClient` is generated with every operation of the
+/// service, more than a hundred, as a virtual function, so a program that
+/// links the AWS SDK statically carries all of them, with their requests and
+/// responses, to list the models. This is the same client without the other
+/// operations: the same base class with the same parameters, so the requests
+/// are signed, sent to the same endpoint and read in the same way.
+class ControlPlaneClient
+    : public smithy::client::AwsSmithyClientT<
+          kControlPlaneServiceName,
+          Aws::Bedrock::BedrockClientConfiguration,
+          smithy::AuthSchemeResolverBase<>,
+          Aws::Crt::Variant<smithy::SigV4AuthScheme,
+                            smithy::BearerTokenAuthScheme>,
+          Aws::Bedrock::Endpoint::BedrockEndpointProviderBase,
+          smithy::client::JsonOutcomeSerializer,
+          smithy::client::JsonOutcome,
+          Aws::Client::BedrockErrorMarshaller> {
+ public:
+  template <typename Result>
+  using Outcome =
+      Aws::Utils::Outcome<Result,
+                          Aws::Client::AWSError<Aws::Client::CoreErrors>>;
+
+  ControlPlaneClient(const BedrockAuthSchemes& auth_schemes,
+                     const Aws::Bedrock::BedrockClientConfiguration& config)
+      : AwsSmithyClientT(
+            config,
+            kControlPlaneServiceName,
+            "Bedrock",
+            Aws::Http::CreateHttpClient(config),
+            Aws::MakeShared<Aws::Client::BedrockErrorMarshaller>(
+                kControlPlaneAllocationTag),
+            Aws::MakeShared<Aws::Bedrock::Endpoint::BedrockEndpointProvider>(
+                kControlPlaneAllocationTag),
+            Aws::MakeShared<smithy::GenericAuthSchemeResolver<>>(
+                kControlPlaneAllocationTag,
+                Aws::Vector<smithy::AuthSchemeOption>(
+                    {smithy::SigV4AuthSchemeOption::sigV4AuthSchemeOption,
+                     smithy::BearerTokenAuthSchemeOption::
+                         bearerTokenAuthSchemeOption})),
+            auth_schemes) {}
+
+  Outcome<Aws::Bedrock::Model::ListFoundationModelsResult> ListFoundationModels(
+      const Aws::Bedrock::Model::ListFoundationModelsRequest& request) const {
+    return get<Aws::Bedrock::Model::ListFoundationModelsResult>(
+        request, "/foundation-models");
+  }
+
+  Outcome<Aws::Bedrock::Model::ListInferenceProfilesResult>
+  ListInferenceProfiles(
+      const Aws::Bedrock::Model::ListInferenceProfilesRequest& request) const {
+    return get<Aws::Bedrock::Model::ListInferenceProfilesResult>(
+        request, "/inference-profiles");
+  }
+
+ private:
+  template <typename Result>
+  Outcome<Result> get(const Aws::AmazonWebServiceRequest& request,
+                      const char* path) const {
+    auto outcome =
+        MakeRequestDeserialize(&request, request.GetServiceRequestName(),
+                               Aws::Http::HttpMethod::HTTP_GET,
+                               [path](Aws::Endpoint::AWSEndpoint& endpoint) {
+                                 endpoint.AddPathSegments(path);
+                               });
+    if (!outcome.IsSuccess()) {
+      return Outcome<Result>(std::move(outcome.GetError()));
+    }
+    return Outcome<Result>(Result(outcome.GetResult()));
+  }
+};
+
+namespace {
+
+// What `Aws::Bedrock::BedrockClient` registers when it is constructed with a
+// credentials provider: the signature with the credentials of the provider,
+// and the bearer token that the AWS SDK finds itself.
+BedrockAuthSchemes make_credentials_auth_schemes(
+    const std::shared_ptr<Aws::Auth::AWSCredentialsProvider>& provider,
+    const Aws::Bedrock::BedrockClientConfiguration& config) {
+  BedrockAuthSchemes schemes;
+  schemes.emplace(
+      smithy::SigV4AuthSchemeOption::sigV4AuthSchemeOption.schemeId,
+      smithy::SigV4AuthScheme(
+          Aws::MakeShared<smithy::AwsCredentialsProviderIdentityResolver>(
+              kControlPlaneAllocationTag, provider),
+          kControlPlaneServiceName, config.region));
+  schemes.emplace(
+      smithy::BearerTokenAuthSchemeOption::bearerTokenAuthSchemeOption.schemeId,
+      smithy::BearerTokenAuthScheme(
+          Aws::MakeShared<Aws::Bedrock::BedrockAwsBearerTokenIdentityResolver>(
+              kControlPlaneAllocationTag,
+              config.ResolveCredentialProviderConfig()),
+          kControlPlaneServiceName, config.region));
+  return schemes;
+}
 
 // Extract provider from model ID (e.g., "anthropic" from
 // "anthropic.claude-3-5-sonnet-v1:0")
@@ -74,14 +192,17 @@ void ModelDiscovery::initialize_client(const BedrockConfig& config) {
   // The same identity as `BedrockClient` (the API key of Bedrock, a role, a
   // web identity, a profile, or the default chain). This is the client of
   // Bedrock, not of BedrockRuntime: it is for the management APIs.
+  const Aws::Bedrock::BedrockClientConfiguration control_plane_config(
+      client_config);
   if (uses_bedrock_api_key(config)) {
-    client_ = std::make_shared<Aws::Bedrock::BedrockClient>(
-        make_api_key_auth_schemes(Aws::Bedrock::BedrockClient::GetServiceName(),
-                                  region_),
-        nullptr, Aws::Bedrock::BedrockClientConfiguration(client_config));
+    client_ = std::make_shared<ControlPlaneClient>(
+        make_api_key_auth_schemes(kControlPlaneServiceName, region_),
+        control_plane_config);
   } else {
-    client_ = std::make_shared<Aws::Bedrock::BedrockClient>(
-        make_credentials_provider(config, region_), client_config);
+    client_ = std::make_shared<ControlPlaneClient>(
+        make_credentials_auth_schemes(
+            make_credentials_provider(config, region_), control_plane_config),
+        control_plane_config);
   }
 
   SecureLogger::log_debug("ModelDiscovery initialized for region: " + region_);
