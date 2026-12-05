@@ -15,7 +15,7 @@ find_dependency(nlohmann_json CONFIG REQUIRED)
 # The optional Bedrock component links the AWS SDK for C++
 set(AI_SDK_ENABLE_BEDROCK @AI_SDK_ENABLE_BEDROCK@)
 if(AI_SDK_ENABLE_BEDROCK)
-    find_dependency(AWSSDK REQUIRED COMPONENTS core bedrock-runtime bedrock sts)
+    find_dependency(AWSSDK REQUIRED COMPONENTS core bedrock-runtime bedrock)
 endif()
 
 # Include the targets file

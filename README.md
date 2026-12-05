@@ -447,6 +447,31 @@ int main() {
 }
 ```
 
+##### Bedrock with the Credentials of the Application
+
+An application that already has its own way to find the credentials of AWS
+(a credential chain of its own, a vault) gives them to the provider. The
+provider then never looks for credentials itself, and the credential chain
+of the AWS SDK is not linked into an application that creates its clients
+only this way:
+
+```cpp
+ai::bedrock::BedrockConfig config;
+config.region = "us-east-1";
+
+auto client = ai::bedrock::create_client(config, [&] {
+    // Called when the client is created and for every request: cache the
+    // credentials and renew them before they expire
+    const auto current = my_credentials.get();
+    return ai::bedrock::AwsCredentials{
+        current.access_key_id, current.secret_access_key,
+        current.session_token};
+});
+```
+
+A request is never sent unsigned: when the source has no access key,
+creating the client throws `ai::ConfigurationError`.
+
 ##### Bedrock Security Configuration
 
 ```cpp

@@ -34,9 +34,11 @@ set(AI_TEST_SOURCES
 if(AI_SDK_ENABLE_BEDROCK)
     list(APPEND AI_TEST_SOURCES
         unit/bedrock_client_test.cpp
+        unit/bedrock_converse_test.cpp
         unit/bedrock_request_mapper_test.cpp
         unit/bedrock_response_parser_test.cpp
         unit/bedrock_stream_test.cpp
+        unit/bedrock_sts_endpoint_test.cpp
         # Security component tests
         unit/input_validator_test.cpp
         unit/credential_redactor_test.cpp

@@ -61,6 +61,9 @@ class Client {
   /// models endpoint (`GET /v1/models`). Makes a network request. Where the
   /// provider says what a model is for (Gemini: `supportedGenerationMethods`),
   /// the models that cannot be asked through this client are left out.
+  /// Bedrock lists the inference profiles of the Region whose models output
+  /// text, followed by the text models that are invoked on demand by their
+  /// own IDs.
   virtual ModelListResult list_models() {
     if (pimpl_)
       return pimpl_->list_models();

@@ -16,6 +16,10 @@
 #include "google.h"
 #endif
 
+#ifdef AI_SDK_HAS_BEDROCK
+#include "bedrock.h"
+#endif
+
 // Type definitions
 #include "types/client.h"
 #include "types/enums.h"

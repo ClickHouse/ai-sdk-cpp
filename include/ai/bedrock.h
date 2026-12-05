@@ -8,6 +8,7 @@
 #include "types/client.h"
 
 #include <chrono>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -80,6 +81,10 @@ struct SecurityConfig {
 };
 
 /// Configuration for Bedrock client
+///
+/// When none of `profile`, `role_arn` and `web_identity_token_file` is set
+/// and the `AWS_BEARER_TOKEN_BEDROCK` environment variable has an API key of
+/// Amazon Bedrock, the requests carry the key instead of a signature.
 struct BedrockConfig {
   /// AWS region (e.g., "us-east-1"). If empty, uses AWS_REGION env var.
   std::string region;
@@ -107,7 +112,36 @@ struct BedrockConfig {
 
   /// Security configuration
   SecurityConfig security;
+
+  /// Whether the application initializes the AWS SDK for C++ itself: it has
+  /// called `Aws::InitAPI` before the provider is used, and it calls
+  /// `Aws::ShutdownAPI` after the last client of the provider is destroyed.
+  ///
+  /// The provider does not call `Aws::InitAPI` then. The AWS SDK counts the
+  /// calls: a second `Aws::InitAPI` initializes nothing, and it makes the
+  /// `Aws::ShutdownAPI` of the application do nothing as well, so the threads
+  /// of the AWS SDK are still running when the static objects that they use
+  /// are destroyed at the exit of the process.
+  bool aws_sdk_initialized_by_application = false;
 };
+
+/// Credentials of AWS that an application supplies (see
+/// `AwsCredentialsSource`)
+struct AwsCredentials {
+  std::string access_key_id;
+  std::string secret_access_key;
+  /// The session token of temporary credentials; empty for long-term ones
+  std::string session_token;
+};
+
+/// Returns the credentials of AWS to sign a request with. It is called while
+/// the client is created, and then for every request, from the thread that
+/// sends it: finding the credentials once, and renewing them before they
+/// expire, is up to the application. Nothing is ever sent unsigned: if no
+/// access key comes back, creating the client throws `ConfigurationError`,
+/// and a request fails without being sent. An exception of the source fails
+/// them with its message.
+using AwsCredentialsSource = std::function<AwsCredentials()>;
 
 /// Create a Bedrock client with default configuration
 /// Uses AWS_REGION environment variable and default credential chain
@@ -120,6 +154,24 @@ Client create_client();
 /// @throws ConfigurationError if region is not configured
 /// @return Configured Bedrock client
 Client create_client(const BedrockConfig& config);
+
+/// Create a Bedrock client for an application that finds the credentials of
+/// AWS in its own way, such as a credential chain of its own. The provider
+/// then never looks for credentials itself: neither in the environment, nor
+/// in the shared configuration files, nor at the metadata services.
+///
+/// An API key of Amazon Bedrock in `AWS_BEARER_TOKEN_BEDROCK` is still used
+/// instead of a signature, and then the source is not called.
+/// @param config Bedrock configuration; `profile`, `role_arn` and
+///        `web_identity_token_file` name an identity for the provider to
+///        find, so they must be empty
+/// @param credentials The source of the credentials
+/// @throws ConfigurationError if region is not configured, the source is
+///         empty or has no credentials, or the configuration names an
+///         identity
+/// @return Configured Bedrock client
+Client create_client(const BedrockConfig& config,
+                     AwsCredentialsSource credentials);
 
 /// Try to create a Bedrock client using environment configuration
 /// @return Optional client - has value if credentials and region are available
