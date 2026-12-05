@@ -26,6 +26,13 @@ struct GenerateOptions {
   std::optional<double> frequency_penalty;
   std::optional<double> presence_penalty;
 
+  /// Whether the provider may store the request and its output, for a provider
+  /// that takes such a parameter: `store` of OpenAI. When it is not set, a
+  /// Responses API request says `false`, because it replays the whole
+  /// conversation by itself, and a Chat Completions request does not say,
+  /// which leaves it to the default of the account.
+  std::optional<bool> store;
+
   // Tool calling support
   ToolSet tools;
   ToolChoice tool_choice = ToolChoice::auto_choice();

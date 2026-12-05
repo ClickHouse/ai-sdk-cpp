@@ -122,6 +122,14 @@ GenerateResult OpenAIResponsesResponseParser::parse_success_completion_response(
         }
         if (!text.empty()) {
           result.text += text;
+          // The phase tells a preamble before tool calls (`commentary`) from
+          // the answer (`final_answer`). It has to come back with the message
+          // when the history is replayed, so it is kept right before the text.
+          if (const auto phase = string_field(item, "phase"); !phase.empty()) {
+            turn.emplace_back(
+                ProviderContentPart{kResponsesProviderName,
+                                    {{"type", "message"}, {"phase", phase}}});
+          }
           turn.emplace_back(TextContentPart{std::move(text)});
         }
       } else if (type == "function_call" &&

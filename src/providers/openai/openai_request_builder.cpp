@@ -20,6 +20,11 @@ nlohmann::json OpenAIRequestBuilder::build_request_json(
   if (options.response_format) {
     request["response_format"] = options.response_format.value();
   }
+  // Left out unless the caller says: a compatible service may not know the
+  // parameter, and OpenAI then applies the default of the account.
+  if (options.store) {
+    request["store"] = *options.store;
+  }
   // Build messages array
   if (!options.messages.empty()) {
     // Prepend system as a message when caller supplies a messages array; the

@@ -14,10 +14,11 @@ inline constexpr const char* kResponsesProviderName = "openai.responses";
 /// Builds `POST /v1/responses` requests. Embedding requests and headers are
 /// shared with the Chat Completions builder.
 ///
-/// Requests are stateless (`store: false`): the conversation, including the
-/// `reasoning` items of earlier turns (carried as `ProviderContentPart`s), is
-/// replayed in `input` on every request instead of being referenced by
-/// `previous_response_id`.
+/// Requests are stateless: the conversation, including the `reasoning` items
+/// of earlier turns and the `phase` of their messages (carried as
+/// `ProviderContentPart`s), is replayed in `input` on every request instead of
+/// being referenced by `previous_response_id`. So a request says
+/// `store: false`, unless `GenerateOptions::store` says otherwise.
 class OpenAIResponsesRequestBuilder : public OpenAIRequestBuilder {
  public:
   using OpenAIRequestBuilder::build_request_json;

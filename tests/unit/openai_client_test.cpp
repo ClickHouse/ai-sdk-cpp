@@ -243,6 +243,20 @@ TEST_F(OpenAIClientTest, NonReasoningModelsKeepSamplingParameters) {
   EXPECT_EQ(request["top_p"], 0.9);
 }
 
+TEST_F(OpenAIClientTest, SaysWhetherToStoreOnlyWhenTheCallerDoes) {
+  openai::OpenAIRequestBuilder builder;
+  GenerateOptions options(openai::models::kGpt41, "Hello");
+
+  // A compatible service may not know the parameter.
+  EXPECT_FALSE(builder.build_request_json(options).contains("store"));
+
+  options.store = false;
+  EXPECT_EQ(builder.build_request_json(options)["store"], false);
+
+  options.store = true;
+  EXPECT_EQ(builder.build_request_json(options)["store"], true);
+}
+
 // Stream Tests (Basic validation)
 TEST_F(OpenAIClientTest, StreamTextBasicValidation) {
   auto options = StreamOptions(GenerateOptions(kTestModel, kTestPrompt));

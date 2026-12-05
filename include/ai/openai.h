@@ -100,9 +100,10 @@ std::optional<Client> try_create_client();
 /// providers (OpenRouter and others) implement; neither kind of client falls
 /// back to the other API.
 ///
-/// Requests are stateless (`store: false`): nothing is stored on OpenAI's
-/// side, and the conversation is replayed on every request. The `reasoning`
-/// items of a reply are returned in `GenerateResult::response_messages` as
+/// Requests are stateless: the conversation is replayed on every request, and
+/// a request says `store: false` unless `GenerateOptions::store` says
+/// otherwise. The `reasoning` items of a reply and the `phase` of its messages
+/// are returned in `GenerateResult::response_messages` as
 /// `ProviderContentPart`s, and replayed when those messages are sent back,
 /// which the multi-step tool loop (`max_steps > 1`) does automatically.
 /// `frequency_penalty`, `presence_penalty`, and `seed` are not supported by

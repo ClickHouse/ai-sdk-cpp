@@ -249,13 +249,17 @@ int main() {
 }
 ```
 
-Requests are stateless (`store: false`), and the whole conversation is sent
-with every request. When a reasoning model calls tools, the API requires its
-`reasoning` items to be sent back with the tool results. They are returned in
-`GenerateResult::response_messages` as `ai::ProviderContentPart`s, which the
-multi-step loop (`max_steps > 1`) replays automatically, as do the next
-requests when you append `response_messages` to your conversation. Other
-providers ignore these parts. `system` becomes the `instructions` of the
+Requests are stateless, and the whole conversation is sent with every request.
+A request says `store: false` unless you set `GenerateOptions::store`. (A Chat
+Completions request says nothing about storing unless you set it.) When a
+reasoning model calls tools, the API requires its `reasoning` items to be sent
+back with the tool results, and a message has to come back with the `phase`
+the model gave it: without it a preamble before tool calls can be taken for
+the final answer. Both are returned in `GenerateResult::response_messages` as
+`ai::ProviderContentPart`s, which the multi-step loop (`max_steps > 1`)
+replays automatically, as do the next requests when you append
+`response_messages` to your conversation. Other providers ignore these parts.
+`system` becomes the `instructions` of the
 request, `max_tokens` becomes `max_output_tokens` (it counts reasoning tokens
 too), and `response_format` becomes `text.format`. The Responses API has no
 `frequency_penalty`, `presence_penalty`, or `seed`; they are ignored with a
