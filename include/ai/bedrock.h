@@ -80,6 +80,10 @@ struct SecurityConfig {
 };
 
 /// Configuration for Bedrock client
+///
+/// When none of `profile`, `role_arn` and `web_identity_token_file` is set
+/// and the `AWS_BEARER_TOKEN_BEDROCK` environment variable has an API key of
+/// Amazon Bedrock, the requests carry the key instead of a signature.
 struct BedrockConfig {
   /// AWS region (e.g., "us-east-1"). If empty, uses AWS_REGION env var.
   std::string region;
@@ -107,6 +111,17 @@ struct BedrockConfig {
 
   /// Security configuration
   SecurityConfig security;
+
+  /// Whether the application initializes the AWS SDK for C++ itself: it has
+  /// called `Aws::InitAPI` before the provider is used, and it calls
+  /// `Aws::ShutdownAPI` after the last client of the provider is destroyed.
+  ///
+  /// The provider does not call `Aws::InitAPI` then. The AWS SDK counts the
+  /// calls: a second `Aws::InitAPI` initializes nothing, and it makes the
+  /// `Aws::ShutdownAPI` of the application do nothing as well, so the threads
+  /// of the AWS SDK are still running when the static objects that they use
+  /// are destroyed at the exit of the process.
+  bool aws_sdk_initialized_by_application = false;
 };
 
 /// Create a Bedrock client with default configuration
