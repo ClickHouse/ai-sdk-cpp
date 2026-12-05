@@ -160,6 +160,7 @@ if(AI_SDK_ENABLE_BEDROCK)
         src/providers/bedrock/bedrock_stream.cpp
         src/providers/bedrock/bedrock_factory.cpp
         src/providers/bedrock/bedrock_credentials.cpp
+        src/providers/bedrock/sts_endpoint.cpp
         # The requests over the core of the AWS SDK
         src/providers/bedrock/aws_api_client.cpp
         src/providers/bedrock/bedrock_transport.cpp

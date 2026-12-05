@@ -4,6 +4,7 @@
 #include "aws_api_client.h"
 #include "aws_sdk_manager.h"
 #include "secure_logger.h"
+#include "sts_endpoint.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -17,6 +18,7 @@
 #include <aws/core/auth/signer/AWSAuthV4Signer.h>
 #include <aws/core/client/ClientConfiguration.h>
 #include <aws/core/config/EndpointResolver.h>
+#include <aws/core/endpoint/AWSPartitions.h>
 #include <aws/core/utils/DateTime.h>
 #include <aws/core/utils/StringUtils.h>
 #include <aws/core/utils/xml/XmlSerializer.h>
@@ -92,18 +94,15 @@ Aws::Http::URI resolve_sts_endpoint(
     return Aws::Http::URI(configured);
   }
 
-  // The Regional endpoint, made the way the AWS SDK makes it for the client
-  // of AWS STS that it has inside (`Aws::Internal::STSCredentialsClient`,
-  // which exchanges a web identity token for credentials)
-  std::string endpoint = "https://sts." + region + ".amazonaws.";
-  if (region.rfind("cn-", 0) == 0) {
-    endpoint += "com.cn";
-  } else if (region.rfind("eusc-", 0) == 0) {
-    endpoint += "eu";
-  } else {
-    endpoint += "com";
-  }
-  return Aws::Http::URI(Aws::String(endpoint));
+  // The Regional endpoint, or its FIPS or dual-stack variant when the
+  // configuration asks for one (`AWS_USE_FIPS_ENDPOINT`,
+  // `AWS_USE_DUALSTACK_ENDPOINT`, or the profile): as the endpoint rules of
+  // the service make it, from the partitions that the AWS SDK knows
+  using Aws::Endpoint::AWSPartitions;
+  return Aws::Http::URI(Aws::String(make_sts_endpoint(
+      std::string(AWSPartitions::GetPartitionsBlob(),
+                  AWSPartitions::PartitionsBlobStrLen),
+      region, configuration.useFIPS, configuration.useDualStack)));
 }
 
 /// The form of an `AssumeRole` request
