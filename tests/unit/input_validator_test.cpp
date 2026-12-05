@@ -55,13 +55,28 @@ TEST_F(InputValidatorTest, ValidArnModelIds) {
                                    "foundation-model/anthropic/claude"));
 }
 
+// The form of a model ID is for Bedrock to say: what it lists and documents
+// is not refused before it is asked
+TEST_F(InputValidatorTest, ValidModelIdsOfOtherForms) {
+  EXPECT_TRUE(
+      validator_.is_valid_model_id("us-gov.anthropic.claude-sonnet-5-5"));
+  EXPECT_TRUE(validator_.is_valid_model_id(
+      "arn:aws:bedrock:us-east-1:123456789012:"
+      "application-inference-profile/abcdef123456"));
+  EXPECT_TRUE(validator_.is_valid_model_id(
+      "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:"
+      "inference-profile/us-gov.anthropic.claude-sonnet-5-5"));
+  EXPECT_TRUE(validator_.is_valid_model_id(
+      "arn:aws:bedrock:us-east-1:123456789012:imported-model/abcdef123456"));
+}
+
 // Test invalid model IDs
 TEST_F(InputValidatorTest, InvalidModelIds) {
   EXPECT_FALSE(validator_.is_valid_model_id(""));
-  EXPECT_FALSE(validator_.is_valid_model_id("invalid"));
-  EXPECT_FALSE(validator_.is_valid_model_id("no-dot-separator"));
   EXPECT_FALSE(validator_.is_valid_model_id("has spaces.model"));
-  EXPECT_FALSE(validator_.is_valid_model_id("special!chars.model"));
+  EXPECT_FALSE(validator_.is_valid_model_id("line\nbreak.model"));
+  EXPECT_FALSE(validator_.is_valid_model_id("tab\tseparated.model"));
+  EXPECT_FALSE(validator_.is_valid_model_id("non-ascii-\xC3\xA9.model"));
 }
 
 // Test max_tokens validation

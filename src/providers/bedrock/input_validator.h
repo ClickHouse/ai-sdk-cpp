@@ -6,7 +6,6 @@
 
 #include <chrono>
 #include <optional>
-#include <regex>
 #include <string>
 
 namespace ai {
@@ -26,10 +25,11 @@ class InputValidator {
   /// @return std::nullopt if valid, error message string if invalid
   std::optional<std::string> validate(const GenerateOptions& options) const;
 
-  /// Validate model ID format
-  /// Accepts: provider.model-name-version patterns and ARN formats
+  /// Check that a model ID can be an identifier: it is not empty and has no
+  /// whitespace, control or non-ASCII characters. The form is not checked:
+  /// Bedrock says whether it has such a model, inference profile or ARN.
   /// @param model_id The model identifier to validate
-  /// @return true if valid format
+  /// @return true if it can be sent to Bedrock
   bool is_valid_model_id(const std::string& model_id) const;
 
   /// Validate max_tokens is positive (the upper bound depends on the model and

@@ -8,15 +8,10 @@
 #include <string>
 #include <vector>
 
-// Forward declarations for AWS SDK types
-namespace Aws {
-namespace Bedrock {
-class BedrockClient;
-}
-}  // namespace Aws
-
 namespace ai {
 namespace bedrock {
+
+class ControlPlaneClient;
 
 /// Lists the foundation models available in a Region
 class ModelDiscovery {
@@ -32,6 +27,15 @@ class ModelDiscovery {
   /// @throws std::runtime_error if API call fails
   std::vector<ModelInfo> list_models();
 
+  /// The IDs that the Converse API can be asked with on demand: the
+  /// system-defined inference profiles of the models that output text
+  /// (`ListInferenceProfiles`), followed by the models that output text and
+  /// are invoked on demand by their own IDs (`ListFoundationModels`). A
+  /// current model is usually invoked through an inference profile only, and
+  /// its own ID is refused. Model access grants are not checked.
+  /// @throws std::runtime_error if an API call fails
+  std::vector<std::string> list_converse_model_ids();
+
   /// Check if a specific model is accessible
   /// @param model_id The model identifier to check
   /// @return true if model is in the available list
@@ -44,7 +48,7 @@ class ModelDiscovery {
   /// Initialize the Bedrock client
   void initialize_client(const BedrockConfig& config);
 
-  std::shared_ptr<Aws::Bedrock::BedrockClient> client_;
+  std::shared_ptr<ControlPlaneClient> client_;
   std::string region_;
 };
 
