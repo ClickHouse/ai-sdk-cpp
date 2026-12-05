@@ -8,8 +8,11 @@
 #include "secure_logger.h"
 
 #include <algorithm>
+#include <cstring>
 #include <exception>
 #include <optional>
+#include <streambuf>
+#include <string>
 #include <utility>
 
 #include <aws/bedrock-runtime/BedrockRuntimeEndpointProvider.h>
@@ -19,7 +22,6 @@
 #include <aws/core/auth/signer/AWSAuthV4Signer.h>
 #include <aws/core/client/ClientConfiguration.h>
 #include <aws/core/utils/Array.h>
-#include <aws/core/utils/event/EventDecoderStream.h>
 #include <aws/core/utils/event/EventStreamDecoder.h>
 #include <aws/core/utils/event/EventStreamHandler.h>
 
@@ -49,6 +51,10 @@ const char kErrorMessageHeader[] = ":error-message";
 
 // How much of a response stream is read at once
 constexpr size_t kEventBufferSize = 8192;
+
+// How much of a response that is not a stream of events is kept, to tell what
+// it was
+constexpr size_t kMaxKeptBodySize = 64 * 1024;
 
 /// A member of a JSON object that is a string; empty otherwise
 std::string string_member(const nlohmann::json& json, const char* name) {
@@ -114,6 +120,7 @@ class EventDispatcher : public Aws::Utils::Event::EventStreamHandler {
 
     const std::string message_type = header(kMessageTypeHeader);
     if (message_type == "event") {
+      delivered_ = true;
       // This is called from the C code of the decoder: an exception must not
       // pass through it
       try {
@@ -145,8 +152,27 @@ class EventDispatcher : public Aws::Utils::Event::EventStreamHandler {
     // A message of another type is skipped, as the AWS SDK does
   }
 
+  /// An attempt of the request starts. What the previous attempt has
+  /// failed with does not count anymore: an error of a proxy, for one, which
+  /// an HTTP client writes to the stream as well, is not a stream of events,
+  /// and the decoder says so.
+  void start_attempt() {
+    if (delivered_) {
+      // A request whose events have been given out is not repeated (see
+      // `StreamedResponse`): another attempt would give them out once more
+      fail("",
+           "The stream of events was started again after a part of it had "
+           "been read");
+      return;
+    }
+    failure_.reset();
+  }
+
   /// The error that ended the stream, if one did
   const std::optional<ServiceError>& failure() const { return failure_; }
+
+  /// Whether an event has been given out
+  bool delivered() const { return delivered_; }
 
  private:
   std::string header(const char* name) {
@@ -164,6 +190,111 @@ class EventDispatcher : public Aws::Utils::Event::EventStreamHandler {
 
   const BedrockTransport::EventHandler& on_event_;
   std::optional<ServiceError> failure_;
+  bool delivered_ = false;
+};
+
+/// What an HTTP client writes a response to, when it writes the response as
+/// it arrives instead of giving a stream to read it from. What is written and
+/// flushed goes to the decoder, so an event is given out as soon as it has
+/// arrived: an HTTP client of the AWS SDK flushes every piece of a response
+/// to a request for events. It does not flush the body of an error of the
+/// service, which stays here and is read back as it is. The beginning of what
+/// has gone to the decoder is read back as well until an event is found in
+/// it: an error that the client did not recognize, such as the one of a
+/// proxy, is not a stream of events.
+///
+/// The stream of the AWS SDK for this (`EventDecoderStream`) gives back only
+/// what the decoder has refused, and only what was flushed, so the body of
+/// an error of the service is lost in it.
+class EventStreamBuffer : public std::streambuf {
+ public:
+  EventStreamBuffer(Aws::Utils::Event::EventStreamDecoder& decoder,
+                    const EventDispatcher& dispatcher)
+      : decoder_(decoder), dispatcher_(dispatcher), buffer_(kEventBufferSize) {}
+
+ protected:
+  std::streamsize xsputn(const char* data, std::streamsize size) override {
+    pending_.append(data, static_cast<size_t>(size));
+    written_ += size;
+    return size;
+  }
+
+  int_type overflow(int_type ch) override {
+    if (!traits_type::eq_int_type(ch, traits_type::eof())) {
+      pending_.push_back(traits_type::to_char_type(ch));
+      ++written_;
+    }
+    return traits_type::not_eof(ch);
+  }
+
+  int sync() override {
+    if (!dispatcher_.delivered() && kept_.size() < kMaxKeptBodySize) {
+      kept_.append(pending_, 0, kMaxKeptBodySize - kept_.size());
+    }
+
+    // What comes after an error of the stream is not read
+    char* piece = reinterpret_cast<char*>(buffer_.GetUnderlyingData());
+    for (size_t pos = 0; pos < pending_.size() && !dispatcher_.failure();) {
+      const size_t size = std::min(kEventBufferSize, pending_.size() - pos);
+      std::memcpy(piece, pending_.data() + pos, size);
+      decoder_.Pump(buffer_, size);
+      pos += size;
+    }
+    pending_.clear();
+
+    if (dispatcher_.delivered()) {
+      kept_.clear();
+    }
+    return 0;
+  }
+
+  int_type underflow() override {
+    if (gptr() == egptr() && !read_started_) {
+      read_started_ = true;
+      kept_ += pending_;
+      pending_.clear();
+      setg(kept_.data(), kept_.data(), kept_.data() + kept_.size());
+    }
+    return gptr() == egptr() ? traits_type::eof()
+                             : traits_type::to_int_type(*gptr());
+  }
+
+  /// An HTTP client asks where it writes to: how much it has written
+  pos_type seekoff(off_type offset,
+                   std::ios_base::seekdir direction,
+                   std::ios_base::openmode which) override {
+    if (offset == 0 && direction == std::ios_base::cur &&
+        which == std::ios_base::out) {
+      return pos_type(written_);
+    }
+    return pos_type(off_type(-1));
+  }
+
+ private:
+  Aws::Utils::Event::EventStreamDecoder& decoder_;
+  const EventDispatcher& dispatcher_;
+  Aws::Utils::ByteBuffer buffer_;
+  std::string pending_;
+  std::string kept_;
+  off_type written_ = 0;
+  bool read_started_ = false;
+};
+
+class EventStream : public Aws::IOStream, public StreamedResponse {
+ public:
+  EventStream(Aws::Utils::Event::EventStreamDecoder& decoder,
+              const EventDispatcher& dispatcher)
+      : Aws::IOStream(nullptr),
+        dispatcher_(dispatcher),
+        buffer_(decoder, dispatcher) {
+    rdbuf(&buffer_);
+  }
+
+  bool part_is_taken() const override { return dispatcher_.delivered(); }
+
+ private:
+  const EventDispatcher& dispatcher_;
+  EventStreamBuffer buffer_;
 };
 
 /// Reads a response stream and decodes it, giving out every event as soon as
@@ -254,11 +385,14 @@ class AwsBedrockTransport : public BedrockTransport {
                                   /*event_stream_response=*/true);
     // An HTTP client that writes the response as it arrives writes it to the
     // stream that the request gives it: this one decodes what is written to
-    // it. A request that is repeated starts a new stream.
-    aws_request.SetResponseStreamFactory([&decoder] {
+    // it. A request that is repeated starts a new stream, and the decoder is
+    // put to the start of a message: the previous attempt may have ended in
+    // the middle of one.
+    aws_request.SetResponseStreamFactory([&decoder, &dispatcher] {
       decoder.Reset();
-      return Aws::New<Aws::Utils::Event::EventDecoderStream>(kAllocationTag,
-                                                             decoder);
+      decoder.ResetEventStreamHandler(&dispatcher);
+      dispatcher.start_attempt();
+      return Aws::New<EventStream>(kAllocationTag, decoder, dispatcher);
     });
     aws_request.SetContinueRequestHandler(
         [&should_continue](const Aws::Http::HttpRequest*) {
@@ -268,13 +402,15 @@ class AwsBedrockTransport : public BedrockTransport {
     auto outcome = client_->send(make_uri(request), aws_request,
                                  Aws::Http::HttpMethod::HTTP_POST);
     if (outcome.IsSuccess()) {
-      // An HTTP client of the application may instead return as soon as it
-      // has the headers, with a stream of its own to read the body from.
-      // Then the body is still to be read.
       Aws::IOStream& body =
           outcome.GetResult().GetPayload().GetUnderlyingStream();
-      if (dynamic_cast<Aws::Utils::Event::EventDecoderStream*>(&body) ==
-          nullptr) {
+      if (dynamic_cast<EventStream*>(&body) != nullptr) {
+        // What the HTTP client has written and not flushed
+        body.flush();
+      } else {
+        // An HTTP client of the application may instead return as soon as it
+        // has the headers, with a stream of its own to read the body from.
+        // Then the body is still to be read.
         pump_events(body, decoder, dispatcher, should_continue);
       }
     }

@@ -80,10 +80,13 @@ Aws::Client::AWSError<Aws::Client::CoreErrors> AwsApiClient::BuildAWSError(
   using Aws::Client::CoreErrors;
 
   if (response->HasClientError()) {
-    // There is no response: the connection failed, or the request was not
-    // sent at all
+    // There is no response, or not a whole one: the connection failed, or
+    // the request was not sent at all
+    const auto* streamed =
+        dynamic_cast<const StreamedResponse*>(&response->GetResponseBody());
     const bool retryable =
-        response->GetClientErrorType() == CoreErrors::NETWORK_CONNECTION;
+        response->GetClientErrorType() == CoreErrors::NETWORK_CONNECTION &&
+        !(streamed != nullptr && streamed->part_is_taken());
     AWSError<CoreErrors> error(response->GetClientErrorType(), "",
                                response->GetClientErrorMessage(), retryable);
     error.SetResponseCode(response->GetResponseCode());

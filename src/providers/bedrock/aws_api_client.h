@@ -33,6 +33,18 @@ using ServiceErrorParser =
     ServiceError (*)(const std::string& body,
                      const Aws::Http::HttpResponse& response);
 
+/// What the stream of a response tells about itself when the response is
+/// taken from it part by part, before the request ends
+class StreamedResponse {
+ public:
+  virtual ~StreamedResponse() = default;
+
+  /// Whether a part of the response has been taken. The request is then not
+  /// repeated when it fails: its response would be taken once more from the
+  /// start.
+  virtual bool part_is_taken() const = 0;
+};
+
 /// A request whose body is already serialized
 class SerializedRequest : public Aws::AmazonSerializableWebServiceRequest {
  public:
