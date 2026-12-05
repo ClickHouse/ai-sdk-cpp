@@ -137,6 +137,9 @@ class AssumeRoleCredentialsProvider : public Aws::Auth::AWSCredentialsProvider {
     Aws::Client::ClientConfiguration sts_config(
         client_configuration_with_known_region());
     sts_config.region = region;
+    // As with Amazon Bedrock: a signed request is not repeated at another
+    // address
+    sts_config.followRedirects = Aws::Client::FollowRedirectsPolicy::NEVER;
     endpoint_ = resolve_sts_endpoint(region, sts_config);
     client_ = Aws::MakeShared<AwsApiClient>(
         kAllocationTag, sts_config,

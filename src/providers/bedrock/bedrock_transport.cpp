@@ -356,6 +356,13 @@ BedrockTransports make_transports_with(
       static_cast<long>(config.security.connection_timeout.count() * 1000);
   control_plane_config.requestTimeoutMs =
       static_cast<long>(config.security.request_timeout.count() * 1000);
+  // A redirect is not followed. Amazon Bedrock answers at the endpoint that
+  // it is asked at, and an HTTP client that follows a redirect repeats the
+  // request, with its API key or its signed headers and with the
+  // conversation, at whatever address the answer names: another host, or a
+  // connection without TLS, where the signer would not have sent the API key
+  control_plane_config.followRedirects =
+      Aws::Client::FollowRedirectsPolicy::NEVER;
 
   // `endpoint_override` is the endpoint of the runtime (a VPC endpoint, or a
   // local one in a test), not of the control plane that lists the models
