@@ -152,6 +152,43 @@ TEST(ListModelsTest, GoogleFollowsPageTokensAndStripsPrefix) {
   EXPECT_EQ(seen_api_key, "gemini-test");
 }
 
+TEST(ListModelsTest, GoogleListsOnlyModelsThatGenerateContent) {
+  LocalServer server([&](httplib::Server& s) {
+    s.Get("/v1beta/models", [&](const httplib::Request&,
+                                httplib::Response& res) {
+      res.set_content(
+          R"({"models":[)"
+          R"({"name":"models/gemini-embedding-001",)"
+          R"("supportedGenerationMethods":["embedContent","countTokens"]},)"
+          R"({"name":"models/gemini-4-hydrogen",)"
+          R"("supportedGenerationMethods":["generateContent","countTokens"]},)"
+          R"({"name":"models/imagen-4.0-generate-001",)"
+          R"("supportedGenerationMethods":["predict"]},)"
+          R"({"name":"models/gemini-live-preview",)"
+          R"("supportedGenerationMethods":["bidiGenerateContent"]},)"
+          R"({"name":"models/says-nothing"},)"
+          R"({"name":"models/lists-nothing",)"
+          R"("supportedGenerationMethods":[]},)"
+          R"({"name":"models/not-a-list",)"
+          R"("supportedGenerationMethods":"generateContent"},)"
+          R"({"name":"models/gemini-3.8-flash",)"
+          R"("supportedGenerationMethods":["countTokens","generateContent"]})"
+          R"(]})",
+          "application/json");
+    });
+  });
+
+  auto client = google::create_client("gemini-test", server.url());
+  const auto result = client.list_models();
+
+  ASSERT_TRUE(result.is_success()) << result.error_message();
+  // A model is left out only when it says what it serves and that is not
+  // `generateContent`.
+  EXPECT_THAT(result.models,
+              testing::ElementsAre("gemini-4-hydrogen", "says-nothing",
+                                   "not-a-list", "gemini-3.8-flash"));
+}
+
 TEST(ListModelsTest, ReportsProviderErrors) {
   LocalServer server([](httplib::Server& s) {
     s.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {

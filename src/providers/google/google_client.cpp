@@ -6,6 +6,7 @@
 #include "google_response_parser.h"
 #include "google_stream.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <memory>
@@ -132,7 +133,12 @@ std::string percent_encode(const std::string& value) {
 ModelListResult GoogleClient::list_models() {
   // `GET /v1beta/models` returns `{"models": [{"name": "models/<id>", ...}],
   // "nextPageToken": ...}`; the IDs are reported without the `models/`
-  // prefix, the way requests take them.
+  // prefix, the way requests take them. The endpoint lists every model of the
+  // API: the ones for embeddings, for images and video, and for the Live API
+  // too. This client speaks `generateContent`, so a model that says which
+  // methods it serves (`supportedGenerationMethods`) and does not name that
+  // one is left out. A model that does not say is listed.
+  constexpr std::string_view kGenerateContentMethod = "generateContent";
   constexpr std::string_view kNamePrefix = "models/";
   const auto headers = request_builder_->build_headers(config_);
   ModelListResult listed;
@@ -163,6 +169,16 @@ ModelListResult GoogleClient::list_models() {
       for (const auto& entry : *models) {
         if (!entry.is_object() || !entry.contains("name") ||
             !entry["name"].is_string()) {
+          continue;
+        }
+        if (const auto methods = entry.find("supportedGenerationMethods");
+            methods != entry.end() && methods->is_array() &&
+            std::none_of(methods->begin(), methods->end(),
+                         [&](const nlohmann::json& method) {
+                           return method.is_string() &&
+                                  method.get<std::string_view>() ==
+                                      kGenerateContentMethod;
+                         })) {
           continue;
         }
         std::string name = entry["name"].get<std::string>();
