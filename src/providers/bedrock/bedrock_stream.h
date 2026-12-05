@@ -96,6 +96,8 @@ class BedrockStreamImpl : public internal::StreamResultImpl {
   FinishReason finish_reason_ = kFinishReasonStop;
   std::optional<Usage> usage_;
   bool errored_ = false;
+  // Whether `messageStop` has arrived: the end of a whole answer
+  bool message_stopped_ = false;
 };
 
 }  // namespace bedrock

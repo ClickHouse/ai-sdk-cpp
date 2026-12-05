@@ -40,6 +40,14 @@ void BedrockStreamImpl::run_stream(std::shared_ptr<BedrockTransport> transport,
         [this] { return !stop_requested_.load(); });
     if (!response.success && !stop_requested_) {
       on_error(response);
+    } else if (response.success && !stop_requested_ && !errored_ &&
+               !message_stopped_) {
+      // A whole answer ends with `messageStop`. A stream that was cut off
+      // may still end as a body that is complete for the HTTP client, and
+      // what has arrived of it is not the answer.
+      push_error(
+          "Stream error: the stream of events ended before the end of the "
+          "message");
     }
   } catch (const std::exception& e) {
     ai::logger::log_error("Bedrock stream thread exception: {}", e.what());
@@ -166,6 +174,7 @@ void BedrockStreamImpl::flush_tool_call(int content_block_index) {
 }
 
 void BedrockStreamImpl::on_message_stop(const nlohmann::json& event) {
+  message_stopped_ = true;
   const auto& stop_reason = json_member(event, "stopReason");
   if (!stop_reason.is_string()) {
     return;

@@ -183,6 +183,28 @@ TEST(BedrockStreamTest, InvalidJsonEventIsAnError) {
   EXPECT_EQ(events[2].finish_reason, kFinishReasonError);
 }
 
+// A stream that ends without `messageStop` was cut off: what has arrived of
+// it is not taken for a whole answer
+TEST(BedrockStreamTest, StreamWithoutMessageStopIsAnError) {
+  auto transport = std::make_shared<FakeBedrockTransport>();
+  transport->events = {
+      {"messageStart", R"({"role":"assistant"})"},
+      {"contentBlockDelta",
+       R"({"contentBlockIndex":0,"delta":{"text":"SELECT"}})"},
+  };
+
+  const auto events = run_stream(transport);
+
+  ASSERT_EQ(events.size(), 3);
+  EXPECT_EQ(events[0].text_delta, "SELECT");
+  ASSERT_TRUE(events[1].is_error());
+  EXPECT_EQ(events[1].error.value(),
+            "Stream error: the stream of events ended before the end of the "
+            "message");
+  ASSERT_TRUE(events[2].is_finish());
+  EXPECT_EQ(events[2].finish_reason, kFinishReasonError);
+}
+
 // A tool call whose input is not JSON is an error, and not a call
 TEST(BedrockStreamTest, InvalidToolInputIsAnError) {
   auto transport = std::make_shared<FakeBedrockTransport>();
