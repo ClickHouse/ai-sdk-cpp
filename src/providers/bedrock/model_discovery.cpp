@@ -104,9 +104,9 @@ std::vector<std::string> ModelDiscovery::list_converse_model_ids() {
   if (!models_outcome.IsSuccess()) {
     const auto& error = models_outcome.GetError();
     // The name of the operation tells which permission is missing.
-    throw std::runtime_error("ListFoundationModels: " +
-                             std::string(error.GetExceptionName()) + ": " +
-                             std::string(error.GetMessage()));
+    throw std::runtime_error(
+        "ListFoundationModels: " + std::string(error.GetExceptionName()) +
+        ": " + std::string(error.GetMessage()));
   }
 
   std::set<std::string> text_models;
@@ -142,9 +142,9 @@ std::vector<std::string> ModelDiscovery::list_converse_model_ids() {
     auto profiles_outcome = client_->ListInferenceProfiles(profiles_request);
     if (!profiles_outcome.IsSuccess()) {
       const auto& error = profiles_outcome.GetError();
-      throw std::runtime_error("ListInferenceProfiles: " +
-                               std::string(error.GetExceptionName()) + ": " +
-                               std::string(error.GetMessage()));
+      throw std::runtime_error(
+          "ListInferenceProfiles: " + std::string(error.GetExceptionName()) +
+          ": " + std::string(error.GetMessage()));
     }
 
     const auto& result = profiles_outcome.GetResult();

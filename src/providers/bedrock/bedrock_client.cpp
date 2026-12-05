@@ -159,11 +159,11 @@ GenerateResult BedrockClient::generate_text_single_step(
     if (!outcome.IsSuccess()) {
       auto result =
           pimpl_->response_parser.parse_converse_error(outcome.GetError());
-      SecureLogger::log_api_error("Converse", options.model, pimpl_->region,
-                                  std::string(
-                                      outcome.GetError().GetExceptionName()),
-                                  std::string(outcome.GetError().GetMessage()),
-                                  result.is_retryable.value_or(false));
+      SecureLogger::log_api_error(
+          "Converse", options.model, pimpl_->region,
+          std::string(outcome.GetError().GetExceptionName()),
+          std::string(outcome.GetError().GetMessage()),
+          result.is_retryable.value_or(false));
       return result;
     }
 

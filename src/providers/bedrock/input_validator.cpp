@@ -73,9 +73,8 @@ bool InputValidator::is_valid_model_id(const std::string& model_id) const {
   // identifier at all is refused here: an empty one, and one with whitespace,
   // control or non-ASCII characters.
   return !model_id.empty() &&
-         std::all_of(model_id.begin(), model_id.end(), [](unsigned char c) {
-           return c > 0x20 && c < 0x7F;
-         });
+         std::all_of(model_id.begin(), model_id.end(),
+                     [](unsigned char c) { return c > 0x20 && c < 0x7F; });
 }
 
 bool InputValidator::is_valid_max_tokens(int max_tokens) const {
