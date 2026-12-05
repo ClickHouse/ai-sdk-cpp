@@ -58,7 +58,9 @@ class Client {
   }
 
   /// List the model IDs the provider serves to this API key, by querying its
-  /// models endpoint (`GET /v1/models`). Makes a network request.
+  /// models endpoint (`GET /v1/models`). Makes a network request. Where the
+  /// provider says what a model is for (Gemini: `supportedGenerationMethods`),
+  /// the models that cannot be asked through this client are left out.
   virtual ModelListResult list_models() {
     if (pimpl_)
       return pimpl_->list_models();
