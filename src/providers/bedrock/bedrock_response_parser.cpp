@@ -30,8 +30,10 @@ GenerateResult BedrockResponseParser::parse_converse_response(
         continue;
       }
       const auto& tool_use = block.GetToolUse();
+      // `Aws::String` is not `std::string` when the AWS SDK is built with
+      // custom memory management: the conversion is explicit.
       gen_result.tool_calls.emplace_back(
-          tool_use.GetToolUseId(), tool_use.GetName(),
+          std::string(tool_use.GetToolUseId()), std::string(tool_use.GetName()),
           BedrockRequestMapper::from_document(tool_use.GetInput()));
       ai::logger::log_debug("Parsed Bedrock tool call: {}", tool_use.GetName());
     }

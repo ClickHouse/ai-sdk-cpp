@@ -125,7 +125,9 @@ void BedrockStreamImpl::on_content_block_start(
   }
   const auto& tool_use = event.GetStart().GetToolUse();
   pending_tool_calls_[event.GetContentBlockIndex()] =
-      PendingToolCall{tool_use.GetToolUseId(), tool_use.GetName(), {}};
+      PendingToolCall{std::string(tool_use.GetToolUseId()),
+                      std::string(tool_use.GetName()),
+                      {}};
 }
 
 void BedrockStreamImpl::on_content_block_delta(
@@ -212,9 +214,10 @@ void BedrockStreamImpl::on_error(
   ai::logger::log_error("Bedrock stream error: {} - {}",
                         error.GetExceptionName(), error.GetMessage());
   if (!error.GetExceptionName().empty()) {
-    push_error(error.GetExceptionName() + ": " + error.GetMessage());
+    push_error(std::string(error.GetExceptionName()) + ": " +
+               std::string(error.GetMessage()));
   } else {
-    push_error("Stream error: " + error.GetMessage());
+    push_error("Stream error: " + std::string(error.GetMessage()));
   }
 }
 

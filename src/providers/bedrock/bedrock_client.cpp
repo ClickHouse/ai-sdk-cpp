@@ -20,6 +20,7 @@
 #include <semaphore>
 
 #include <aws/bedrock-runtime/BedrockRuntimeClient.h>
+#include <aws/bedrock-runtime/BedrockRuntimeClientConfiguration.h>
 #include <aws/bedrock-runtime/model/ConverseRequest.h>
 #include <aws/core/client/ClientConfiguration.h>
 
@@ -79,7 +80,8 @@ struct BedrockClient::Impl {
     profile = config.profile;
     endpoint_override = config.endpoint_override;
 
-    Aws::Client::ClientConfiguration client_config;
+    Aws::Client::ClientConfiguration client_config(
+        client_configuration_with_known_region());
     client_config.region = region;
     client_config.connectTimeoutMs =
         static_cast<long>(config.security.connection_timeout.count() * 1000);
@@ -90,8 +92,19 @@ struct BedrockClient::Impl {
       client_config.endpointOverride = endpoint_override;
     }
 
-    client = std::make_shared<Aws::BedrockRuntime::BedrockRuntimeClient>(
-        make_credentials_provider(config, region), client_config);
+    if (uses_bedrock_api_key(config)) {
+      SecureLogger::log_debug("Using the API key of Amazon Bedrock");
+      client = std::make_shared<Aws::BedrockRuntime::BedrockRuntimeClient>(
+          make_api_key_auth_schemes(
+              Aws::BedrockRuntime::BedrockRuntimeClient::GetServiceName(),
+              region),
+          nullptr,
+          Aws::BedrockRuntime::BedrockRuntimeClientConfiguration(
+              client_config));
+    } else {
+      client = std::make_shared<Aws::BedrockRuntime::BedrockRuntimeClient>(
+          make_credentials_provider(config, region), client_config);
+    }
 
     valid = true;
     SecureLogger::log_debug("Bedrock client initialized - region: " + region);
@@ -99,7 +112,7 @@ struct BedrockClient::Impl {
 };
 
 BedrockClient::BedrockClient(const BedrockConfig& config) {
-  ensure_aws_sdk_initialized();
+  ensure_aws_sdk_initialized(config);
   pimpl_ = std::make_unique<Impl>(config);
   SecureLogger::log_info("Bedrock client created for region: " +
                          pimpl_->region);
@@ -147,8 +160,9 @@ GenerateResult BedrockClient::generate_text_single_step(
       auto result =
           pimpl_->response_parser.parse_converse_error(outcome.GetError());
       SecureLogger::log_api_error("Converse", options.model, pimpl_->region,
-                                  outcome.GetError().GetExceptionName(),
-                                  outcome.GetError().GetMessage(),
+                                  std::string(
+                                      outcome.GetError().GetExceptionName()),
+                                  std::string(outcome.GetError().GetMessage()),
                                   result.is_retryable.value_or(false));
       return result;
     }
@@ -156,7 +170,8 @@ GenerateResult BedrockClient::generate_text_single_step(
     auto result =
         pimpl_->response_parser.parse_converse_response(outcome.GetResult());
     SecureLogger::log_api_call("Converse", options.model, pimpl_->region,
-                               outcome.GetResult().GetRequestId(), latency);
+                               std::string(outcome.GetResult().GetRequestId()),
+                               latency);
 
     // Execute tools if the model made tool calls
     if (result.has_tool_calls() && options.has_tools()) {
@@ -247,14 +262,13 @@ bool BedrockClient::supports_model(const std::string& model_name) const {
 }
 
 ModelListResult BedrockClient::list_models() {
-  // `ListFoundationModels` returns foundation model IDs of the Region;
-  // inference profile IDs (`global.anthropic...`) are not part of it.
+  // What Converse can be asked with on demand: the inference profiles
+  // (`global.anthropic...`) come first, because a current model is invoked
+  // through one and not by its own ID.
   try {
     ModelDiscovery discovery(pimpl_->config);
     ModelListResult listed;
-    for (const auto& info : discovery.list_models()) {
-      listed.models.push_back(info.model_id);
-    }
+    listed.models = discovery.list_converse_model_ids();
     return listed;
   } catch (const std::exception& e) {
     return ModelListResult("Failed to list Bedrock models: " +
