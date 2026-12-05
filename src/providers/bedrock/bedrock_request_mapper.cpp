@@ -4,24 +4,10 @@
 
 #include <algorithm>
 #include <array>
-#include <stdexcept>
 #include <string_view>
-
-#include <aws/bedrock-runtime/model/AnyToolChoice.h>
-#include <aws/bedrock-runtime/model/AutoToolChoice.h>
-#include <aws/bedrock-runtime/model/SpecificToolChoice.h>
-#include <aws/bedrock-runtime/model/Tool.h>
-#include <aws/bedrock-runtime/model/ToolChoice.h>
-#include <aws/bedrock-runtime/model/ToolInputSchema.h>
-#include <aws/bedrock-runtime/model/ToolResultBlock.h>
-#include <aws/bedrock-runtime/model/ToolResultContentBlock.h>
-#include <aws/bedrock-runtime/model/ToolSpecification.h>
-#include <aws/bedrock-runtime/model/ToolUseBlock.h>
 
 namespace ai {
 namespace bedrock {
-
-namespace Model = Aws::BedrockRuntime::Model;
 
 namespace {
 
@@ -34,10 +20,21 @@ constexpr std::array<std::string_view, 6> kSamplingRejectingClaudePrefixes = {
 
 constexpr std::string_view kAnthropicModelPrefix = "anthropic.";
 
+constexpr const char* kRoleUser = "user";
+constexpr const char* kRoleAssistant = "assistant";
+
 bool messages_use_tools(const Messages& messages) {
   return std::any_of(messages.begin(), messages.end(), [](const Message& m) {
     return m.has_tool_calls() || m.has_tool_results();
   });
+}
+
+nlohmann::json text_block(const std::string& text) {
+  return nlohmann::json{{"text", text}};
+}
+
+bool is_tool_result(const nlohmann::json& content_block) {
+  return content_block.contains("toolResult");
 }
 
 }  // namespace
@@ -60,90 +57,62 @@ bool BedrockRequestMapper::rejects_sampling_parameters(
                      });
 }
 
-Aws::Utils::Document BedrockRequestMapper::to_document(
-    const nlohmann::json& value) {
-  Aws::Utils::Document document(Aws::String(value.dump()));
-  if (!document.WasParseSuccessful()) {
-    throw std::invalid_argument("Failed to convert JSON to AWS document: " +
-                                std::string(document.GetErrorMessage()));
-  }
-  return document;
+std::string BedrockRequestMapper::serialize(const nlohmann::json& body) {
+  return body.dump(-1, ' ', /*ensure_ascii=*/false,
+                   nlohmann::json::error_handler_t::replace);
 }
 
-nlohmann::json BedrockRequestMapper::from_document(
-    const Aws::Utils::DocumentView& document) {
-  const Aws::String compact = document.WriteCompact();
-  if (compact.empty()) {
-    return nlohmann::json::object();
-  }
-  return nlohmann::json::parse(compact);
-}
-
-Model::ConverseRequest BedrockRequestMapper::map_to_converse_request(
+nlohmann::json BedrockRequestMapper::map_to_converse_body(
     const GenerateOptions& options) const {
-  Model::ConverseRequest request;
-  fill_request(request, options);
-  return request;
-}
-
-Model::ConverseStreamRequest
-BedrockRequestMapper::map_to_converse_stream_request(
-    const GenerateOptions& options) const {
-  Model::ConverseStreamRequest request;
-  fill_request(request, options);
-  return request;
-}
-
-template <typename Request>
-void BedrockRequestMapper::fill_request(Request& request,
-                                        const GenerateOptions& options) const {
-  request.SetModelId(options.model);
+  nlohmann::json body = nlohmann::json::object();
 
   // Bedrock takes system prompts separately from the conversation: the
   // `system` option and every system message become system content blocks.
+  nlohmann::json system = nlohmann::json::array();
   if (!options.system.empty()) {
-    Model::SystemContentBlock block;
-    block.SetText(options.system);
-    request.AddSystem(std::move(block));
+    system.push_back(text_block(options.system));
   }
   for (const auto& message : options.messages) {
     if (message.role == kMessageRoleSystem) {
       const std::string text = message.get_text();
       if (!text.empty()) {
-        Model::SystemContentBlock block;
-        block.SetText(text);
-        request.AddSystem(std::move(block));
+        system.push_back(text_block(text));
       }
     }
+  }
+  if (!system.empty()) {
+    body["system"] = std::move(system);
   }
 
   // The conversation: the non-system messages, or the prompt if there are
   // none (e.g. only system messages were given)
-  auto messages = convert_messages(options.messages);
+  nlohmann::json messages = convert_messages(options.messages);
   if (messages.empty() && !options.prompt.empty()) {
-    Model::Message user_message;
-    user_message.SetRole(Model::ConversationRole::user);
-    Model::ContentBlock content_block;
-    content_block.SetText(options.prompt);
-    user_message.AddContent(std::move(content_block));
-    messages.push_back(std::move(user_message));
+    messages.push_back(
+        {{"role", kRoleUser},
+         {"content", nlohmann::json::array({text_block(options.prompt)})}});
   }
-  request.SetMessages(std::move(messages));
+  body["messages"] = std::move(messages);
 
-  request.SetInferenceConfig(build_inference_config(options));
+  nlohmann::json inference_config = build_inference_config(options);
+  if (!inference_config.empty()) {
+    body["inferenceConfig"] = std::move(inference_config);
+  }
 
   if (auto tool_config = build_tool_config(options)) {
-    request.SetToolConfig(std::move(*tool_config));
+    body["toolConfig"] = std::move(*tool_config);
   }
+
+  return body;
 }
 
-Aws::Vector<Model::Message> BedrockRequestMapper::convert_messages(
+nlohmann::json BedrockRequestMapper::convert_messages(
     const Messages& messages) const {
-  Aws::Vector<Model::Message> bedrock_messages;
-  bedrock_messages.reserve(messages.size());
+  nlohmann::json bedrock_messages = nlohmann::json::array();
 
   for (const auto& message : messages) {
-    // System messages are sent as system content blocks (see fill_request)
+    // System messages are sent as system content blocks (see
+    // map_to_converse_body)
     if (message.role == kMessageRoleSystem) {
       continue;
     }
@@ -158,21 +127,19 @@ Aws::Vector<Model::Message> BedrockRequestMapper::convert_messages(
     // come before any other content of the user turn that answers the tool
     // calls (text may follow them).
     if (!bedrock_messages.empty() &&
-        bedrock_messages.back().GetRole() == converted->GetRole()) {
+        bedrock_messages.back()["role"] == (*converted)["role"]) {
       auto& previous = bedrock_messages.back();
-      Aws::Vector<Model::ContentBlock> merged;
-      merged.reserve(previous.GetContent().size() +
-                     converted->GetContent().size());
+      nlohmann::json merged = nlohmann::json::array();
       for (const bool tool_results : {true, false}) {
         for (const auto* turn : {&previous, &*converted}) {
-          for (const auto& block : turn->GetContent()) {
-            if (block.ToolResultHasBeenSet() == tool_results) {
+          for (const auto& block : (*turn)["content"]) {
+            if (is_tool_result(block) == tool_results) {
               merged.push_back(block);
             }
           }
         }
       }
-      previous.SetContent(std::move(merged));
+      previous["content"] = std::move(merged);
     } else {
       bedrock_messages.push_back(std::move(*converted));
     }
@@ -181,97 +148,85 @@ Aws::Vector<Model::Message> BedrockRequestMapper::convert_messages(
   return bedrock_messages;
 }
 
-std::optional<Model::Message> BedrockRequestMapper::convert_message(
+std::optional<nlohmann::json> BedrockRequestMapper::convert_message(
     const Message& message) const {
-  Model::Message bedrock_message;
-
-  // Bedrock expects tool results in user messages
-  if (message.role == kMessageRoleAssistant && !message.has_tool_results()) {
-    bedrock_message.SetRole(Model::ConversationRole::assistant);
-  } else {
-    bedrock_message.SetRole(Model::ConversationRole::user);
-  }
+  nlohmann::json content = nlohmann::json::array();
 
   for (const auto& part : message.content) {
-    Model::ContentBlock content_block;
-
     if (const auto* text_part = std::get_if<TextContentPart>(&part)) {
       if (text_part->text.empty()) {
         continue;  // Bedrock rejects empty text blocks
       }
-      content_block.SetText(text_part->text);
+      content.push_back(text_block(text_part->text));
     } else if (const auto* tool_call =
                    std::get_if<ToolCallContentPart>(&part)) {
-      Model::ToolUseBlock tool_use;
-      tool_use.SetToolUseId(tool_call->id);
-      tool_use.SetName(tool_call->tool_name);
-      tool_use.SetInput(to_document(tool_call->arguments.is_null()
-                                        ? nlohmann::json::object()
-                                        : tool_call->arguments));
-      content_block.SetToolUse(std::move(tool_use));
+      content.push_back({{"toolUse",
+                          {{"toolUseId", tool_call->id},
+                           {"name", tool_call->tool_name},
+                           {"input", tool_call->arguments.is_null()
+                                         ? nlohmann::json::object()
+                                         : tool_call->arguments}}}});
     } else if (const auto* tool_result =
                    std::get_if<ToolResultContentPart>(&part)) {
-      Model::ToolResultContentBlock result_content;
+      nlohmann::json result_content;
       // Bedrock accepts only JSON objects as `json` tool results
       if (tool_result->result.is_object()) {
-        result_content.SetJson(to_document(tool_result->result));
+        result_content = {{"json", tool_result->result}};
       } else if (tool_result->result.is_string()) {
-        result_content.SetText(tool_result->result.get<std::string>());
+        result_content = text_block(tool_result->result.get<std::string>());
       } else {
-        result_content.SetText(tool_result->result.dump());
+        result_content = text_block(serialize(tool_result->result));
       }
 
-      Model::ToolResultBlock result_block;
-      result_block.SetToolUseId(tool_result->tool_call_id);
-      result_block.AddContent(std::move(result_content));
-      result_block.SetStatus(tool_result->is_error
-                                 ? Model::ToolResultStatus::error
-                                 : Model::ToolResultStatus::success);
-      content_block.SetToolResult(std::move(result_block));
-    } else {
-      continue;
+      content.push_back(
+          {{"toolResult",
+            {{"toolUseId", tool_result->tool_call_id},
+             {"content", nlohmann::json::array({std::move(result_content)})},
+             {"status", tool_result->is_error ? "error" : "success"}}}});
     }
-
-    bedrock_message.AddContent(std::move(content_block));
   }
 
-  if (bedrock_message.GetContent().empty()) {
+  if (content.empty()) {
     return std::nullopt;  // Bedrock rejects messages without content
   }
-  return bedrock_message;
+
+  // Bedrock expects tool results in user messages
+  const bool assistant =
+      message.role == kMessageRoleAssistant && !message.has_tool_results();
+  return nlohmann::json{{"role", assistant ? kRoleAssistant : kRoleUser},
+                        {"content", std::move(content)}};
 }
 
-Model::InferenceConfiguration BedrockRequestMapper::build_inference_config(
+nlohmann::json BedrockRequestMapper::build_inference_config(
     const GenerateOptions& options) const {
-  Model::InferenceConfiguration config;
+  nlohmann::json config = nlohmann::json::object();
 
   if (options.max_tokens.has_value()) {
-    config.SetMaxTokens(options.max_tokens.value());
+    config["maxTokens"] = options.max_tokens.value();
   }
 
   const bool drop_sampling = rejects_sampling_parameters(options.model);
-  const auto set_sampling =
-      [&](const char* name, const std::optional<double>& value, auto setter) {
-        if (!value) {
-          return;
-        }
-        if (drop_sampling) {
-          ai::logger::log_warn(
-              "Ignoring {} for {} because the model does not support sampling "
-              "parameters",
-              name, options.model);
-          return;
-        }
-        setter(static_cast<float>(*value));
-      };
-  set_sampling("temperature", options.temperature,
-               [&](float v) { config.SetTemperature(v); });
-  set_sampling("top_p", options.top_p, [&](float v) { config.SetTopP(v); });
+  const auto set_sampling = [&](const char* name, const char* member,
+                                const std::optional<double>& value) {
+    if (!value) {
+      return;
+    }
+    if (drop_sampling) {
+      ai::logger::log_warn(
+          "Ignoring {} for {} because the model does not support sampling "
+          "parameters",
+          name, options.model);
+      return;
+    }
+    config[member] = *value;
+  };
+  set_sampling("temperature", "temperature", options.temperature);
+  set_sampling("top_p", "topP", options.top_p);
 
   return config;
 }
 
-std::optional<Model::ToolConfiguration> BedrockRequestMapper::build_tool_config(
+std::optional<nlohmann::json> BedrockRequestMapper::build_tool_config(
     const GenerateOptions& options) const {
   if (!options.has_tools()) {
     return std::nullopt;
@@ -285,51 +240,41 @@ std::optional<Model::ToolConfiguration> BedrockRequestMapper::build_tool_config(
     return std::nullopt;
   }
 
-  Model::ToolConfiguration tool_config;
+  nlohmann::json tools = nlohmann::json::array();
   for (const auto& tool_name : options.get_active_tool_names()) {
     const auto it = options.tools.find(tool_name);
     if (it == options.tools.end()) {
       continue;
     }
 
-    Model::ToolInputSchema input_schema;
-    input_schema.SetJson(to_document(it->second.parameters_schema.is_null()
-                                         ? nlohmann::json{{"type", "object"}}
-                                         : it->second.parameters_schema));
-
-    Model::ToolSpecification spec;
-    spec.SetName(tool_name);
+    nlohmann::json spec = {{"name", tool_name},
+                           {"inputSchema",
+                            {{"json", it->second.parameters_schema.is_null()
+                                          ? nlohmann::json{{"type", "object"}}
+                                          : it->second.parameters_schema}}}};
     if (!it->second.description.empty()) {
-      spec.SetDescription(it->second.description);
+      spec["description"] = it->second.description;
     }
-    spec.SetInputSchema(std::move(input_schema));
-
-    Model::Tool tool;
-    tool.SetToolSpec(std::move(spec));
-    tool_config.AddTools(std::move(tool));
+    tools.push_back({{"toolSpec", std::move(spec)}});
   }
 
-  if (tool_config.GetTools().empty()) {
+  if (tools.empty()) {
     return std::nullopt;
   }
 
-  Model::ToolChoice tool_choice;
+  nlohmann::json tool_config = {{"tools", std::move(tools)}};
   switch (options.tool_choice.type) {
     case ToolChoiceType::kRequired:
-      tool_choice.SetAny(Model::AnyToolChoice());
-      tool_config.SetToolChoice(std::move(tool_choice));
+      tool_config["toolChoice"] = {{"any", nlohmann::json::object()}};
       break;
     case ToolChoiceType::kSpecific:
       if (options.tool_choice.tool_name) {
-        Model::SpecificToolChoice specific;
-        specific.SetName(*options.tool_choice.tool_name);
-        tool_choice.SetTool(std::move(specific));
-        tool_config.SetToolChoice(std::move(tool_choice));
+        tool_config["toolChoice"] = {
+            {"tool", {{"name", *options.tool_choice.tool_name}}}};
       }
       break;
     case ToolChoiceType::kAuto:
-      tool_choice.SetAuto(Model::AutoToolChoice());
-      tool_config.SetToolChoice(std::move(tool_choice));
+      tool_config["toolChoice"] = {{"auto", nlohmann::json::object()}};
       break;
     case ToolChoiceType::kNone:
       ai::logger::log_warn(

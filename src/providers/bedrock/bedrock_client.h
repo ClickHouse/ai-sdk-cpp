@@ -5,6 +5,7 @@
 #include "ai/types/generate_options.h"
 #include "ai/types/stream_options.h"
 #include "ai/types/stream_result.h"
+#include "bedrock_transport.h"
 
 #include <memory>
 #include <string>
@@ -22,10 +23,12 @@ namespace bedrock {
 
 /// Bedrock client implementation
 /// Unlike OpenAI/Anthropic providers, this does not extend BaseProviderClient
-/// because it uses AWS SDK rather than direct HTTP calls via httplib.
+/// because its requests go through the AWS SDK rather than through httplib.
 class BedrockClient : public Client {
  public:
-  explicit BedrockClient(const BedrockConfig& config);
+  /// @param transports the services of Bedrock to send the requests to
+  ///        (`make_transports` for the ones over the AWS SDK)
+  BedrockClient(const BedrockConfig& config, BedrockTransports transports);
   ~BedrockClient();
 
   // Non-copyable, non-movable due to PImpl

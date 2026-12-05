@@ -1,26 +1,20 @@
 #pragma once
 
-#include "ai/bedrock.h"  // For SecurityConfig, BedrockConfig, ModelInfo
+#include "ai/bedrock.h"  // For ModelInfo
+#include "bedrock_transport.h"
 
-#include <chrono>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
 namespace ai {
 namespace bedrock {
 
-class ControlPlaneClient;
-
 /// Lists the foundation models available in a Region
 class ModelDiscovery {
  public:
-  /// Create model discovery with configuration
-  explicit ModelDiscovery(const BedrockConfig& config);
-
-  /// Destructor
-  ~ModelDiscovery();
+  /// @param control_plane the control plane service of Bedrock
+  explicit ModelDiscovery(std::shared_ptr<BedrockTransport> control_plane);
 
   /// List available models (calls `ListFoundationModels`)
   /// @return Vector of ModelInfo for available models
@@ -42,14 +36,7 @@ class ModelDiscovery {
   bool is_model_accessible(const std::string& model_id);
 
  private:
-  /// Fetch models from AWS API
-  std::vector<ModelInfo> fetch_models_from_api();
-
-  /// Initialize the Bedrock client
-  void initialize_client(const BedrockConfig& config);
-
-  std::shared_ptr<ControlPlaneClient> client_;
-  std::string region_;
+  std::shared_ptr<BedrockTransport> control_plane_;
 };
 
 }  // namespace bedrock

@@ -1,5 +1,5 @@
 // Bedrock Response Parser Unit Tests
-// Tests response parsing, error mapping, and retryability classification
+// Tests response parsing and error mapping
 
 #include <gtest/gtest.h>
 
@@ -9,54 +9,43 @@
 #include "ai/core.h"
 #include "providers/bedrock/bedrock_response_parser.h"
 
-#include <aws/bedrock-runtime/BedrockRuntimeErrors.h>
-#include <aws/bedrock-runtime/model/ConverseResult.h>
-#include <aws/bedrock-runtime/model/StopReason.h>
-#include <aws/bedrock-runtime/model/TokenUsage.h>
-#include <aws/bedrock-runtime/model/ToolUseBlock.h>
-#include <aws/core/utils/Document.h>
-
 namespace ai {
 namespace bedrock {
 namespace {
 
 class BedrockResponseParserTest : public ::testing::Test {
  protected:
+  static TransportResponse failed(const char* name,
+                                  const char* message,
+                                  bool retryable) {
+    TransportResponse response;
+    response.status = 400;
+    response.error_name = name;
+    response.error_message = message;
+    response.retryable = retryable;
+    return response;
+  }
+
   BedrockResponseParser parser_;
 };
 
 // Text, tool calls, stop reason, and usage are extracted from the response
 TEST_F(BedrockResponseParserTest, ParsesTextAndToolCalls) {
-  namespace Model = Aws::BedrockRuntime::Model;
-
-  Model::ContentBlock text_block;
-  text_block.SetText("Let me check.");
-
-  Model::ToolUseBlock tool_use;
-  tool_use.SetToolUseId("call_1");
-  tool_use.SetName("get_weather");
-  tool_use.SetInput(Aws::Utils::Document(Aws::String(R"({"city":"Paris"})")));
-  Model::ContentBlock tool_block;
-  tool_block.SetToolUse(tool_use);
-
-  Model::Message message;
-  message.SetRole(Model::ConversationRole::assistant);
-  message.AddContent(text_block);
-  message.AddContent(tool_block);
-
-  Model::ConverseOutput output;
-  output.SetMessage(message);
-
-  Model::TokenUsage usage;
-  usage.SetInputTokens(12);
-  usage.SetOutputTokens(34);
-
-  Model::ConverseResult converse_result;
-  converse_result.SetOutput(output);
-  converse_result.SetStopReason(Model::StopReason::tool_use);
-  converse_result.SetUsage(usage);
-
-  auto result = parser_.parse_converse_response(converse_result);
+  auto result = parser_.parse_converse_response(R"({
+    "output": {
+      "message": {
+        "role": "assistant",
+        "content": [
+          {"text": "Let me check."},
+          {"toolUse": {"toolUseId": "call_1", "name": "get_weather",
+                       "input": {"city": "Paris"}}}
+        ]
+      }
+    },
+    "stopReason": "tool_use",
+    "usage": {"inputTokens": 12, "outputTokens": 34, "totalTokens": 46},
+    "metrics": {"latencyMs": 551}
+  })");
 
   EXPECT_TRUE(result.is_success());
   EXPECT_EQ(result.text, "Let me check.");
@@ -71,82 +60,116 @@ TEST_F(BedrockResponseParserTest, ParsesTextAndToolCalls) {
   EXPECT_EQ(result.usage.total_tokens, 46);
 }
 
-// Test error retryability - ThrottlingException
-TEST_F(BedrockResponseParserTest, ThrottlingErrorIsRetryable) {
-  Aws::Client::AWSError<Aws::BedrockRuntime::BedrockRuntimeErrors> error(
-      Aws::BedrockRuntime::BedrockRuntimeErrors::THROTTLING,
-      "ThrottlingException", "Rate exceeded", false);
+// The text blocks of the message are concatenated
+TEST_F(BedrockResponseParserTest, ConcatenatesTextBlocks) {
+  auto result = parser_.parse_converse_response(R"({
+    "output": {"message": {"role": "assistant",
+                           "content": [{"text": "SELECT "}, {"text": "1"}]}},
+    "stopReason": "end_turn",
+    "usage": {"inputTokens": 3, "outputTokens": 2}
+  })");
 
-  EXPECT_TRUE(parser_.is_error_retryable(error));
+  EXPECT_TRUE(result.is_success());
+  EXPECT_EQ(result.text, "SELECT 1");
+  EXPECT_EQ(result.finish_reason, kFinishReasonStop);
+  EXPECT_TRUE(result.tool_calls.empty());
+  ASSERT_EQ(result.response_messages.size(), 1);
+  EXPECT_EQ(result.response_messages[0].get_text(), "SELECT 1");
 }
 
-// Test error retryability - ServiceUnavailable
-TEST_F(BedrockResponseParserTest, ServiceUnavailableIsRetryable) {
-  Aws::Client::AWSError<Aws::BedrockRuntime::BedrockRuntimeErrors> error(
-      Aws::BedrockRuntime::BedrockRuntimeErrors::SERVICE_UNAVAILABLE,
-      "ServiceUnavailableException", "Service temporarily unavailable", false);
+// A tool call without an input has an empty object as its arguments
+TEST_F(BedrockResponseParserTest, ToolCallWithoutInput) {
+  auto result = parser_.parse_converse_response(R"({
+    "output": {"message": {"content": [
+      {"toolUse": {"toolUseId": "call_1", "name": "list_tables"}}]}},
+    "stopReason": "tool_use"
+  })");
 
-  EXPECT_TRUE(parser_.is_error_retryable(error));
+  ASSERT_EQ(result.tool_calls.size(), 1);
+  EXPECT_EQ(result.tool_calls[0].arguments, nlohmann::json::object());
+  EXPECT_EQ(result.usage.total_tokens, 0);
 }
 
-// Test error retryability - InternalFailure
-TEST_F(BedrockResponseParserTest, InternalFailureIsRetryable) {
-  Aws::Client::AWSError<Aws::BedrockRuntime::BedrockRuntimeErrors> error(
-      Aws::BedrockRuntime::BedrockRuntimeErrors::INTERNAL_FAILURE,
-      "InternalServerException", "Internal server error", false);
-
-  EXPECT_TRUE(parser_.is_error_retryable(error));
+TEST_F(BedrockResponseParserTest, MapsStopReasons) {
+  EXPECT_EQ(BedrockResponseParser::map_stop_reason("end_turn"),
+            kFinishReasonStop);
+  EXPECT_EQ(BedrockResponseParser::map_stop_reason("stop_sequence"),
+            kFinishReasonStop);
+  EXPECT_EQ(BedrockResponseParser::map_stop_reason("max_tokens"),
+            kFinishReasonLength);
+  EXPECT_EQ(BedrockResponseParser::map_stop_reason("tool_use"),
+            kFinishReasonToolCalls);
+  EXPECT_EQ(BedrockResponseParser::map_stop_reason("content_filtered"),
+            kFinishReasonContentFilter);
+  EXPECT_EQ(BedrockResponseParser::map_stop_reason("guardrail_intervened"),
+            kFinishReasonContentFilter);
+  EXPECT_EQ(BedrockResponseParser::map_stop_reason("a_new_stop_reason"),
+            kFinishReasonStop);
 }
 
-// Test error retryability - ValidationException
-TEST_F(BedrockResponseParserTest, ValidationErrorIsNotRetryable) {
-  Aws::Client::AWSError<Aws::BedrockRuntime::BedrockRuntimeErrors> error(
-      Aws::BedrockRuntime::BedrockRuntimeErrors::VALIDATION,
-      "ValidationException", "Invalid request", false);
+// A body that is not what Converse answers with is an error, and not an
+// exception; members of unexpected types are skipped
+TEST_F(BedrockResponseParserTest, UnexpectedBodyIsAnError) {
+  for (const char* body : {"", "<html>Bad Gateway</html>", "[1, 2]", "null"}) {
+    auto result = parser_.parse_converse_response(body);
+    EXPECT_FALSE(result.is_success()) << body;
+    EXPECT_EQ(result.finish_reason, kFinishReasonError) << body;
+    EXPECT_EQ(result.is_retryable, false) << body;
+    EXPECT_NE(result.error_message().find("not a JSON object"),
+              std::string::npos)
+        << body;
+  }
 
-  EXPECT_FALSE(parser_.is_error_retryable(error));
+  auto result = parser_.parse_converse_response(R"({
+    "output": {"message": {"content": [
+      "text", {"text": 1}, {"toolUse": "call"}, {"text": "ok"}]}},
+    "stopReason": 7,
+    "usage": {"inputTokens": "many"}
+  })");
+  EXPECT_TRUE(result.is_success());
+  EXPECT_EQ(result.text, "ok");
+  EXPECT_TRUE(result.tool_calls.empty());
+  EXPECT_EQ(result.finish_reason, kFinishReasonStop);
+  EXPECT_EQ(result.usage.total_tokens, 0);
 }
 
-// Test error retryability - AccessDenied
-TEST_F(BedrockResponseParserTest, AccessDeniedIsNotRetryable) {
-  Aws::Client::AWSError<Aws::BedrockRuntime::BedrockRuntimeErrors> error(
-      Aws::BedrockRuntime::BedrockRuntimeErrors::ACCESS_DENIED,
-      "AccessDeniedException", "Access denied", false);
+// Whether a request can be repeated is decided where its response is
+// received, and the result carries it
+TEST_F(BedrockResponseParserTest, ErrorKeepsRetryability) {
+  auto throttled = parser_.parse_converse_error(
+      failed("ThrottlingException", "Rate exceeded", true));
+  EXPECT_EQ(throttled.is_retryable, true);
 
-  EXPECT_FALSE(parser_.is_error_retryable(error));
-}
-
-// Test error retryability - ResourceNotFound
-TEST_F(BedrockResponseParserTest, ResourceNotFoundIsNotRetryable) {
-  Aws::Client::AWSError<Aws::BedrockRuntime::BedrockRuntimeErrors> error(
-      Aws::BedrockRuntime::BedrockRuntimeErrors::RESOURCE_NOT_FOUND,
-      "ResourceNotFoundException", "Model not found", false);
-
-  EXPECT_FALSE(parser_.is_error_retryable(error));
+  auto invalid = parser_.parse_converse_error(
+      failed("ValidationException", "Invalid request", false));
+  EXPECT_EQ(invalid.is_retryable, false);
 }
 
 // Test error message contains exception name
 TEST_F(BedrockResponseParserTest, ErrorMessageContainsExceptionName) {
-  Aws::Client::AWSError<Aws::BedrockRuntime::BedrockRuntimeErrors> error(
-      Aws::BedrockRuntime::BedrockRuntimeErrors::VALIDATION,
-      "ValidationException", "Invalid model ID", false);
+  auto result = parser_.parse_converse_error(
+      failed("ValidationException", "Invalid model ID", false));
 
-  auto result = parser_.parse_converse_error(error);
+  ASSERT_TRUE(result.error.has_value());
+  EXPECT_EQ(*result.error, "ValidationException: Invalid model ID");
+}
 
-  EXPECT_TRUE(result.error.has_value());
-  EXPECT_NE(result.error->find("ValidationException"), std::string::npos);
-  EXPECT_NE(result.error->find("Invalid model ID"), std::string::npos);
+// An error without a name, such as a failed connection
+TEST_F(BedrockResponseParserTest, ErrorWithoutName) {
+  auto result =
+      parser_.parse_converse_error(failed("", "Connection refused", true));
+
+  ASSERT_TRUE(result.error.has_value());
+  EXPECT_EQ(*result.error, "BedrockError: Connection refused");
 }
 
 // Test error result has correct finish reason
 TEST_F(BedrockResponseParserTest, ErrorResultHasErrorFinishReason) {
-  Aws::Client::AWSError<Aws::BedrockRuntime::BedrockRuntimeErrors> error(
-      Aws::BedrockRuntime::BedrockRuntimeErrors::VALIDATION,
-      "ValidationException", "Test error", false);
-
-  auto result = parser_.parse_converse_error(error);
+  auto result = parser_.parse_converse_error(
+      failed("ValidationException", "Test error", false));
 
   EXPECT_EQ(result.finish_reason, kFinishReasonError);
+  EXPECT_FALSE(result.is_success());
 }
 
 }  // namespace

@@ -3,8 +3,6 @@
 #include "ai/bedrock.h"
 #include "ai/errors.h"
 #include "ai/tools.h"
-#include "aws_sdk_manager.h"
-#include "bedrock_credentials.h"
 #include "bedrock_request_mapper.h"
 #include "bedrock_response_parser.h"
 #include "bedrock_stream.h"
@@ -14,15 +12,9 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <memory>
-#include <mutex>
 #include <semaphore>
-
-#include <aws/bedrock-runtime/BedrockRuntimeClient.h>
-#include <aws/bedrock-runtime/BedrockRuntimeClientConfiguration.h>
-#include <aws/bedrock-runtime/model/ConverseRequest.h>
-#include <aws/core/client/ClientConfiguration.h>
+#include <utility>
 
 namespace ai {
 namespace bedrock {
@@ -47,75 +39,51 @@ class SemaphoreGuard {
 
 }  // namespace
 
-// PImpl implementation - hides AWS SDK dependencies from public headers
+// PImpl implementation
 struct BedrockClient::Impl {
   // Shared with streams, which may outlive the client
-  std::shared_ptr<Aws::BedrockRuntime::BedrockRuntimeClient> client;
+  BedrockTransports transports;
   std::shared_ptr<std::counting_semaphore<>> request_semaphore;
 
   BedrockRequestMapper request_mapper;
   BedrockResponseParser response_parser;
   InputValidator input_validator;
-  std::string region;
   std::string profile;
   std::string endpoint_override;
-  BedrockConfig config;  // For model discovery, which uses its own client
-  bool valid{false};
 
-  explicit Impl(const BedrockConfig& client_config_in)
-      : input_validator(client_config_in.security), config(client_config_in) {
+  Impl(const BedrockConfig& config, BedrockTransports transports_in)
+      : transports(std::move(transports_in)),
+        input_validator(config.security),
+        profile(config.profile),
+        endpoint_override(config.endpoint_override) {
     if (config.security.max_concurrent_requests <= 0) {
       throw ConfigurationError("max_concurrent_requests must be positive");
     }
     request_semaphore = std::make_shared<std::counting_semaphore<>>(
         config.security.max_concurrent_requests);
 
-    region = config.region.empty() ? get_region_from_env() : config.region;
-    if (region.empty()) {
-      throw ConfigurationError(
-          "AWS region not configured. Set AWS_REGION environment variable or "
-          "provide region in BedrockConfig.");
-    }
+    SecureLogger::log_debug("Bedrock client initialized - region: " +
+                            transports.region);
+  }
 
-    profile = config.profile;
-    endpoint_override = config.endpoint_override;
-
-    Aws::Client::ClientConfiguration client_config(
-        client_configuration_with_known_region());
-    client_config.region = region;
-    client_config.connectTimeoutMs =
-        static_cast<long>(config.security.connection_timeout.count() * 1000);
-    client_config.requestTimeoutMs =
-        static_cast<long>(config.security.request_timeout.count() * 1000);
-    if (!endpoint_override.empty()) {
-      // For VPC endpoints or local testing
-      client_config.endpointOverride = endpoint_override;
-    }
-
-    if (uses_bedrock_api_key(config)) {
-      SecureLogger::log_debug("Using the API key of Amazon Bedrock");
-      client = std::make_shared<Aws::BedrockRuntime::BedrockRuntimeClient>(
-          make_api_key_auth_schemes(
-              Aws::BedrockRuntime::BedrockRuntimeClient::GetServiceName(),
-              region),
-          nullptr,
-          Aws::BedrockRuntime::BedrockRuntimeClientConfiguration(
-              client_config));
-    } else {
-      client = std::make_shared<Aws::BedrockRuntime::BedrockRuntimeClient>(
-          make_credentials_provider(config, region), client_config);
-    }
-
-    valid = true;
-    SecureLogger::log_debug("Bedrock client initialized - region: " + region);
+  /// A request of the Converse API: `POST /model/{modelId}/{action}`
+  TransportRequest make_converse_request(const char* operation,
+                                         const char* action,
+                                         const GenerateOptions& options) const {
+    TransportRequest request;
+    request.operation = operation;
+    request.path = {"model", options.model, action};
+    request.body = BedrockRequestMapper::serialize(
+        request_mapper.map_to_converse_body(options));
+    return request;
   }
 };
 
-BedrockClient::BedrockClient(const BedrockConfig& config) {
-  ensure_aws_sdk_initialized(config);
-  pimpl_ = std::make_unique<Impl>(config);
+BedrockClient::BedrockClient(const BedrockConfig& config,
+                             BedrockTransports transports)
+    : pimpl_(std::make_unique<Impl>(config, std::move(transports))) {
   SecureLogger::log_info("Bedrock client created for region: " +
-                         pimpl_->region);
+                         pimpl_->transports.region);
 }
 
 BedrockClient::~BedrockClient() = default;
@@ -144,33 +112,32 @@ GenerateResult BedrockClient::generate_text_single_step(
   }
 
   try {
-    auto request = pimpl_->request_mapper.map_to_converse_request(options);
+    const auto request =
+        pimpl_->make_converse_request("Converse", "converse", options);
 
-    Aws::BedrockRuntime::Model::ConverseOutcome outcome;
+    TransportResponse response;
     {
       // Limit the number of concurrent requests per client
       SemaphoreGuard guard(*pimpl_->request_semaphore);
-      outcome = pimpl_->client->Converse(request);
+      response = pimpl_->transports.runtime->send(request);
     }
 
     auto latency = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start_time);
 
-    if (!outcome.IsSuccess()) {
-      auto result =
-          pimpl_->response_parser.parse_converse_error(outcome.GetError());
-      SecureLogger::log_api_error(
-          "Converse", options.model, pimpl_->region,
-          std::string(outcome.GetError().GetExceptionName()),
-          std::string(outcome.GetError().GetMessage()),
-          result.is_retryable.value_or(false));
+    if (!response.success) {
+      auto result = pimpl_->response_parser.parse_converse_error(response);
+      SecureLogger::log_api_error("Converse", options.model,
+                                  pimpl_->transports.region,
+                                  response.error_name, response.error_message,
+                                  result.is_retryable.value_or(false));
       return result;
     }
 
     auto result =
-        pimpl_->response_parser.parse_converse_response(outcome.GetResult());
-    SecureLogger::log_api_call("Converse", options.model, pimpl_->region,
-                               std::string(outcome.GetResult().GetRequestId()),
+        pimpl_->response_parser.parse_converse_response(response.body);
+    SecureLogger::log_api_call("Converse", options.model,
+                               pimpl_->transports.region, response.request_id,
                                latency);
 
     // Execute tools if the model made tool calls
@@ -208,10 +175,10 @@ StreamResult BedrockClient::stream_text(const StreamOptions& options) {
     return StreamResult(std::move(impl));
   }
 
-  Aws::BedrockRuntime::Model::ConverseStreamRequest request;
+  TransportRequest request;
   try {
-    request =
-        pimpl_->request_mapper.map_to_converse_stream_request(generate_options);
+    request = pimpl_->make_converse_request("ConverseStream", "converse-stream",
+                                            generate_options);
   } catch (const std::exception& e) {
     impl->fail(std::string("Bedrock API error: ") + e.what());
     return StreamResult(std::move(impl));
@@ -220,14 +187,14 @@ StreamResult BedrockClient::stream_text(const StreamOptions& options) {
   // Limit the number of concurrent requests per client; the stream releases
   // the slot when it completes
   pimpl_->request_semaphore->acquire();
-  impl->start_stream(pimpl_->client, std::move(request),
+  impl->start_stream(pimpl_->transports.runtime, std::move(request),
                      pimpl_->request_semaphore);
 
   return StreamResult(std::move(impl));
 }
 
 bool BedrockClient::is_valid() const {
-  return pimpl_ && pimpl_->valid;
+  return pimpl_ && pimpl_->transports.runtime != nullptr;
 }
 
 std::string BedrockClient::provider_name() const {
@@ -266,7 +233,7 @@ ModelListResult BedrockClient::list_models() {
   // (`global.anthropic...`) come first, because a current model is invoked
   // through one and not by its own ID.
   try {
-    ModelDiscovery discovery(pimpl_->config);
+    ModelDiscovery discovery(pimpl_->transports.control_plane);
     ModelListResult listed;
     listed.models = discovery.list_converse_model_ids();
     return listed;
@@ -277,7 +244,7 @@ ModelListResult BedrockClient::list_models() {
 }
 
 std::string BedrockClient::config_info() const {
-  std::string info = "Bedrock API (region: " + pimpl_->region;
+  std::string info = "Bedrock API (region: " + pimpl_->transports.region;
   if (!pimpl_->profile.empty()) {
     info += ", profile: " + pimpl_->profile;
   }

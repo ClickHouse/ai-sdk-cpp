@@ -75,7 +75,9 @@ configure_ai_component(ai-sdk-cpp-langfuse)
 
 # Bedrock provider (optional, requires AWS SDK)
 if(AI_SDK_ENABLE_BEDROCK)
-    find_package(AWSSDK REQUIRED COMPONENTS core bedrock-runtime bedrock sts)
+    # Only the core of the AWS SDK sends the requests. Of `bedrock-runtime` and
+    # `bedrock` the provider uses the endpoint rules alone.
+    find_package(AWSSDK REQUIRED COMPONENTS core bedrock-runtime bedrock)
     
     add_library(ai-sdk-cpp-bedrock)
     set_target_properties(ai-sdk-cpp-bedrock PROPERTIES EXPORT_NAME bedrock)
@@ -158,6 +160,9 @@ if(AI_SDK_ENABLE_BEDROCK)
         src/providers/bedrock/bedrock_stream.cpp
         src/providers/bedrock/bedrock_factory.cpp
         src/providers/bedrock/bedrock_credentials.cpp
+        # The requests over the core of the AWS SDK
+        src/providers/bedrock/aws_api_client.cpp
+        src/providers/bedrock/bedrock_transport.cpp
         # Security components
         src/providers/bedrock/input_validator.cpp
         src/providers/bedrock/credential_redactor.cpp

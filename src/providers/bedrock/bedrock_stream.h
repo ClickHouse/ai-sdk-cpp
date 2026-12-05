@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ai/types/stream_result.h"
+#include "bedrock_transport.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -13,23 +14,16 @@
 #include <string>
 #include <thread>
 
-#include <aws/bedrock-runtime/BedrockRuntimeClient.h>
-#include <aws/bedrock-runtime/BedrockRuntimeErrors.h>
-#include <aws/bedrock-runtime/model/ContentBlockDeltaEvent.h>
-#include <aws/bedrock-runtime/model/ContentBlockStartEvent.h>
-#include <aws/bedrock-runtime/model/ContentBlockStopEvent.h>
-#include <aws/bedrock-runtime/model/ConverseStreamMetadataEvent.h>
-#include <aws/bedrock-runtime/model/ConverseStreamRequest.h>
-#include <aws/bedrock-runtime/model/MessageStopEvent.h>
+#include <nlohmann/json.hpp>
 
 namespace ai {
 namespace bedrock {
 
 /// Implements streaming using the AWS Bedrock ConverseStream API.
 ///
-/// The stream owns (shares) everything its background thread uses: the AWS
-/// runtime client and the concurrency semaphore, so it may outlive the
-/// `Client` that created it.
+/// The stream owns (shares) everything its background thread uses: the
+/// transport and the concurrency semaphore, so it may outlive the `Client`
+/// that created it.
 class BedrockStreamImpl : public internal::StreamResultImpl {
  public:
   using Semaphore = std::counting_semaphore<>;
@@ -43,12 +37,13 @@ class BedrockStreamImpl : public internal::StreamResultImpl {
   BedrockStreamImpl& operator=(BedrockStreamImpl&&) = delete;
 
   /// Start streaming on a background thread.
+  /// @param transport the runtime service of Bedrock
+  /// @param request a `ConverseStream` request
   /// @param semaphore Optional semaphore, already acquired by the caller,
   ///                  released when the stream completes
-  void start_stream(
-      std::shared_ptr<Aws::BedrockRuntime::BedrockRuntimeClient> client,
-      Aws::BedrockRuntime::Model::ConverseStreamRequest request,
-      std::shared_ptr<Semaphore> semaphore = nullptr);
+  void start_stream(std::shared_ptr<BedrockTransport> transport,
+                    TransportRequest request,
+                    std::shared_ptr<Semaphore> semaphore = nullptr);
 
   /// Finish the stream immediately with an error event, without calling the
   /// API (used when the request is rejected before it is sent)
@@ -66,21 +61,19 @@ class BedrockStreamImpl : public internal::StreamResultImpl {
     std::string input_json;
   };
 
-  void run_stream(
-      std::shared_ptr<Aws::BedrockRuntime::BedrockRuntimeClient> client,
-      Aws::BedrockRuntime::Model::ConverseStreamRequest request);
+  void run_stream(std::shared_ptr<BedrockTransport> transport,
+                  TransportRequest request);
 
-  void on_content_block_start(
-      const Aws::BedrockRuntime::Model::ContentBlockStartEvent& event);
-  void on_content_block_delta(
-      const Aws::BedrockRuntime::Model::ContentBlockDeltaEvent& event);
-  void on_content_block_stop(
-      const Aws::BedrockRuntime::Model::ContentBlockStopEvent& event);
-  void on_message_stop(
-      const Aws::BedrockRuntime::Model::MessageStopEvent& event);
-  void on_metadata(
-      const Aws::BedrockRuntime::Model::ConverseStreamMetadataEvent& event);
-  void on_error(const Aws::BedrockRuntime::BedrockRuntimeError& error);
+  /// An event of the response stream: its type ("contentBlockDelta") and
+  /// its JSON. Does not throw.
+  void on_event(const std::string& type, const std::string& payload);
+
+  void on_content_block_start(const nlohmann::json& event);
+  void on_content_block_delta(const nlohmann::json& event);
+  void on_content_block_stop(const nlohmann::json& event);
+  void on_message_stop(const nlohmann::json& event);
+  void on_metadata(const nlohmann::json& event);
+  void on_error(const TransportResponse& response);
 
   void push_event(StreamEvent event);
   void push_error(const std::string& message);
