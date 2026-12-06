@@ -427,6 +427,17 @@ of the same turn are sent. Such a turn is returned in
 you append `response_messages` to the conversation as they are. The reasoning
 blocks of a stream are not returned.
 
+A reasoning block of a Claude model is valid only in the conversation that it
+was made in: its signature records the system prompt, the tools and every
+earlier message, and a request that sends the block back after any of them has
+changed can be refused (see
+[Prefix checks on thinking blocks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)).
+An application that changes what it has already sent, because it trims the
+history or builds the system prompt or the tools again, has to remove the
+`ai::ProviderContentPart`s from the messages that it keeps first. All of them
+can be left out, and the model goes on from the text, the tool calls and the
+results; one in between cannot.
+
 ##### Bedrock Configuration Options
 
 ```cpp
