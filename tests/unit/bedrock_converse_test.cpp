@@ -217,6 +217,63 @@ TEST_F(BedrockConverseTest, RunsToolsBetweenTheSteps) {
   EXPECT_TRUE(second.contains("toolConfig"));
 }
 
+// The reasoning of the turn that calls a tool goes back with the result of
+// the tool, where it was: before the text and the call
+TEST_F(BedrockConverseTest, SendsTheReasoningBackWithTheToolResults) {
+  services_.runtime->responses = {
+      FakeBedrockTransport::ok(R"({
+        "output": {"message": {"role": "assistant", "content": [
+          {"reasoningContent": {"reasoningText": {
+              "text": "", "signature": "c2lnbmF0dXJl"}}},
+          {"text": "Let me check."},
+          {"toolUse": {"toolUseId": "call_1", "name": "get_weather",
+                       "input": {"city": "Paris"}}}]}},
+        "stopReason": "tool_use",
+        "usage": {"inputTokens": 20, "outputTokens": 10}
+      })"),
+      FakeBedrockTransport::ok(R"({
+        "output": {"message": {"role": "assistant",
+                               "content": [{"text": "It is 20 degrees."}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 40, "outputTokens": 6}
+      })"),
+  };
+  BedrockClient client(config_, services_.transports());
+
+  GenerateOptions options(models::kClaudeSonnet, "Weather in Paris?");
+  options.max_steps = 2;
+  options.tools["get_weather"] =
+      Tool("Get the weather for a city",
+           {{"type", "object"},
+            {"properties", {{"city", {{"type", "string"}}}}},
+            {"required", {"city"}}},
+           [](const JsonValue&, const ToolExecutionContext&) {
+             return JsonValue{{"temperature", 20}};
+           });
+
+  const auto result = client.generate_text(options);
+
+  ASSERT_TRUE(result.is_success()) << result.error_message();
+
+  const auto requests = services_.runtime->requests();
+  ASSERT_EQ(requests.size(), 2);
+  const Json second = Json::parse(requests[1].body);
+  ASSERT_EQ(second["messages"].size(), 3);
+
+  const auto& assistant = second["messages"][1];
+  EXPECT_EQ(assistant["role"], "assistant");
+  ASSERT_EQ(assistant["content"].size(), 3);
+  EXPECT_EQ(assistant["content"][0], Json::parse(R"({
+    "reasoningContent": {"reasoningText": {
+        "text": "", "signature": "c2lnbmF0dXJl"}}})"));
+  EXPECT_EQ(assistant["content"][1], (Json{{"text", "Let me check."}}));
+  EXPECT_EQ(assistant["content"][2]["toolUse"]["toolUseId"], "call_1");
+
+  const auto& results = second["messages"][2];
+  EXPECT_EQ(results["role"], "user");
+  EXPECT_EQ(results["content"][0]["toolResult"]["toolUseId"], "call_1");
+}
+
 TEST_F(BedrockConverseTest, StreamsOverConverseStream) {
   services_.runtime->events = {
       {"messageStart", R"({"role":"assistant"})"},

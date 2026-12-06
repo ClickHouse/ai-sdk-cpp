@@ -343,6 +343,41 @@ TEST_F(BedrockRequestMapperTest, MapsToolCallsAndResults) {
   EXPECT_FALSE(body["toolConfig"].contains("toolChoice"));
 }
 
+// A block of reasoning of a turn goes back as it came and in its place; the
+// part of another provider is not sent
+TEST_F(BedrockRequestMapperTest, ReplaysReasoningBlocks) {
+  const Json reasoning = {
+      {"reasoningContent",
+       {{"reasoningText", {{"text", ""}, {"signature", "c2lnbmF0dXJl"}}}}}};
+
+  GenerateOptions options;
+  options.model = models::kClaudeSonnet;
+  options.tools = make_weather_tools();
+  options.messages = {
+      Message::user("Weather in Paris?"),
+      Message(
+          kMessageRoleAssistant,
+          {ProviderContentPart{kBedrockProviderName, reasoning},
+           ProviderContentPart{"openai-responses", Json{{"type", "reasoning"}}},
+           TextContentPart{"Let me check."},
+           ToolCallContentPart("call_1", "get_weather", {{"city", "Paris"}})}),
+      Message::tool_results({ToolResultContentPart(
+          "call_1", JsonValue{{"temperature", 20}}, false)}),
+  };
+
+  const auto body = mapper_.map_to_converse_body(options);
+
+  const auto& messages = body["messages"];
+  ASSERT_EQ(messages.size(), 3);
+  const auto& assistant = messages[1];
+  EXPECT_EQ(assistant["role"], "assistant");
+  ASSERT_EQ(assistant["content"].size(), 3);
+  EXPECT_EQ(assistant["content"][0], reasoning);
+  EXPECT_EQ(assistant["content"][1], text_block("Let me check."));
+  EXPECT_EQ(assistant["content"][2]["toolUse"]["toolUseId"], "call_1");
+  EXPECT_EQ(messages[2]["role"], "user");
+}
+
 // Bedrock takes only a JSON object as the `json` of a tool result: anything
 // else is sent as text
 TEST_F(BedrockRequestMapperTest, MapsToolResultsThatAreNotObjects) {
