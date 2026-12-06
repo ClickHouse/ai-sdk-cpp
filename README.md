@@ -417,6 +417,16 @@ int main() {
 }
 ```
 
+A model that reasons before it answers (the current Claude models do so by
+default) returns its reasoning as `reasoningContent` blocks, and Converse wants
+them back unchanged, with their signatures, when the results of the tool calls
+of the same turn are sent. Such a turn is returned in
+`GenerateResult::response_messages` with the blocks as
+`ai::ProviderContentPart`s in their place. The multi-step loop
+(`max_steps > 1`) replays it automatically, and so do the next requests when
+you append `response_messages` to the conversation as they are. The reasoning
+blocks of a stream are not returned.
+
 ##### Bedrock Configuration Options
 
 ```cpp

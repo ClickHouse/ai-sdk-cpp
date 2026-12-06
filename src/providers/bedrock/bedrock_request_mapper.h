@@ -10,6 +10,13 @@
 namespace ai {
 namespace bedrock {
 
+/// `ProviderContentPart::provider` of the blocks of a Converse message that
+/// have no provider-neutral form and go back to Converse as they came: the
+/// blocks of reasoning (`reasoningContent`). `BedrockResponseParser` records
+/// them in the turn of the assistant, and the mapper sends them back in their
+/// place when that turn is a part of the next request.
+inline constexpr const char* kBedrockProviderName = "bedrock";
+
 /// Maps SDK options to the body of a Bedrock Converse / ConverseStream
 /// request
 class BedrockRequestMapper {

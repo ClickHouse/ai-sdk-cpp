@@ -183,6 +183,17 @@ std::optional<nlohmann::json> BedrockRequestMapper::convert_message(
             {{"toolUseId", tool_result->tool_call_id},
              {"content", nlohmann::json::array({std::move(result_content)})},
              {"status", tool_result->is_error ? "error" : "success"}}}});
+    } else if (const auto* provider_part =
+                   std::get_if<ProviderContentPart>(&part)) {
+      // A block of reasoning that Converse gave in this turn. It goes back as
+      // it came, signature included, and in its place: before the tool
+      // calls that it led to. The part of another provider is not for
+      // Converse.
+      if (provider_part->provider == kBedrockProviderName &&
+          provider_part->data.is_object() &&
+          provider_part->data.contains("reasoningContent")) {
+        content.push_back(provider_part->data);
+      }
     }
   }
 

@@ -2,6 +2,7 @@
 
 #include "ai/logger.h"
 #include "bedrock_json.h"
+#include "bedrock_request_mapper.h"
 
 namespace ai {
 namespace bedrock {
@@ -22,14 +23,25 @@ GenerateResult BedrockResponseParser::parse_converse_response(
 
   GenerateResult gen_result;
 
-  // The text and the tool calls of the output message
+  // The blocks of the output message, in their order: the text, the tool
+  // calls and the reasoning. A block of reasoning (`reasoningContent`: the
+  // reasoning with its signature, or redacted content) has no
+  // provider-neutral form, and Converse wants it back as it came, in the turn
+  // that it is a part of, when the results of the tool calls of that turn are
+  // sent. It is kept as a `ProviderContentPart`.
+  MessageContent turn;
+  bool has_reasoning = false;
   const auto& content = json_member(
       json_member(json_member(response, "output"), "message"), "content");
   if (content.is_array()) {
     for (const auto& block : content) {
       const auto& text = json_member(block, "text");
       if (text.is_string()) {
-        gen_result.text += text.get<std::string>();
+        auto piece = text.get<std::string>();
+        gen_result.text += piece;
+        if (!piece.empty()) {
+          turn.emplace_back(TextContentPart{std::move(piece)});
+        }
       }
 
       const auto& tool_use = json_member(block, "toolUse");
@@ -39,15 +51,30 @@ GenerateResult BedrockResponseParser::parse_converse_response(
             json_string(json_member(tool_use, "toolUseId")),
             json_string(json_member(tool_use, "name")),
             input.is_null() ? nlohmann::json::object() : input);
-        ai::logger::log_debug("Parsed Bedrock tool call: {}",
-                              gen_result.tool_calls.back().tool_name);
+        const auto& call = gen_result.tool_calls.back();
+        turn.emplace_back(
+            ToolCallContentPart{call.id, call.tool_name, call.arguments});
+        ai::logger::log_debug("Parsed Bedrock tool call: {}", call.tool_name);
+      }
+
+      if (json_member(block, "reasoningContent").is_object()) {
+        turn.emplace_back(ProviderContentPart{kBedrockProviderName, block});
+        has_reasoning = true;
       }
     }
     ai::logger::log_debug("Extracted text length: {}",
                           gen_result.text.length());
 
-    // Add assistant response to messages
-    if (!gen_result.text.empty()) {
+    // The response message. A turn with reasoning is given as Converse gave
+    // it, so that it is sent back with the reasoning in its place; reasoning
+    // alone is not a turn, there is nothing to answer. Without reasoning the
+    // text is all that the message has to keep: the tool calls are in
+    // `tool_calls`.
+    if (has_reasoning &&
+        (!gen_result.text.empty() || !gen_result.tool_calls.empty())) {
+      gen_result.response_messages.emplace_back(kMessageRoleAssistant,
+                                                std::move(turn));
+    } else if (!gen_result.text.empty()) {
       gen_result.response_messages.push_back(
           Message::assistant(gen_result.text));
     }

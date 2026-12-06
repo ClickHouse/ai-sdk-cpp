@@ -77,6 +77,84 @@ TEST_F(BedrockResponseParserTest, ConcatenatesTextBlocks) {
   EXPECT_EQ(result.response_messages[0].get_text(), "SELECT 1");
 }
 
+// A block of reasoning is kept as it came, in its place in the turn: Converse
+// wants it back with the results of the tool calls
+TEST_F(BedrockResponseParserTest, KeepsReasoningBlocksInTheTurn) {
+  auto result = parser_.parse_converse_response(R"({
+    "output": {"message": {"role": "assistant", "content": [
+      {"reasoningContent": {"reasoningText": {"text": "",
+                                              "signature": "c2lnbmF0dXJl"}}},
+      {"text": "Let me check."},
+      {"toolUse": {"toolUseId": "call_1", "name": "get_weather",
+                   "input": {"city": "Paris"}}}]}},
+    "stopReason": "tool_use",
+    "usage": {"inputTokens": 20, "outputTokens": 10}
+  })");
+
+  EXPECT_TRUE(result.is_success());
+  EXPECT_EQ(result.text, "Let me check.");
+  EXPECT_EQ(result.finish_reason, kFinishReasonToolCalls);
+  ASSERT_EQ(result.tool_calls.size(), 1);
+  EXPECT_EQ(result.tool_calls[0].id, "call_1");
+
+  ASSERT_EQ(result.response_messages.size(), 1);
+  const auto& turn = result.response_messages[0];
+  EXPECT_EQ(turn.role, kMessageRoleAssistant);
+  ASSERT_EQ(turn.content.size(), 3);
+
+  const auto* reasoning = std::get_if<ProviderContentPart>(&turn.content[0]);
+  ASSERT_NE(reasoning, nullptr);
+  EXPECT_EQ(reasoning->provider, "bedrock");
+  EXPECT_EQ(reasoning->data, nlohmann::json::parse(R"({
+    "reasoningContent": {"reasoningText": {"text": "",
+                                           "signature": "c2lnbmF0dXJl"}}})"));
+
+  const auto* text = std::get_if<TextContentPart>(&turn.content[1]);
+  ASSERT_NE(text, nullptr);
+  EXPECT_EQ(text->text, "Let me check.");
+
+  const auto* call = std::get_if<ToolCallContentPart>(&turn.content[2]);
+  ASSERT_NE(call, nullptr);
+  EXPECT_EQ(call->id, "call_1");
+  EXPECT_EQ(call->tool_name, "get_weather");
+  EXPECT_EQ(call->arguments, (nlohmann::json{{"city", "Paris"}}));
+}
+
+// Redacted reasoning is kept the same way, after the text that it follows
+TEST_F(BedrockResponseParserTest, KeepsRedactedReasoning) {
+  auto result = parser_.parse_converse_response(R"({
+    "output": {"message": {"role": "assistant", "content": [
+      {"text": "Done."},
+      {"reasoningContent": {"redactedContent": "cmVkYWN0ZWQ="}}]}},
+    "stopReason": "end_turn"
+  })");
+
+  EXPECT_EQ(result.text, "Done.");
+  ASSERT_EQ(result.response_messages.size(), 1);
+  const auto& turn = result.response_messages[0];
+  ASSERT_EQ(turn.content.size(), 2);
+  EXPECT_NE(std::get_if<TextContentPart>(&turn.content[0]), nullptr);
+  const auto* reasoning = std::get_if<ProviderContentPart>(&turn.content[1]);
+  ASSERT_NE(reasoning, nullptr);
+  EXPECT_EQ(reasoning->data, nlohmann::json::parse(R"({
+    "reasoningContent": {"redactedContent": "cmVkYWN0ZWQ="}})"));
+}
+
+// Reasoning alone is not a turn of the conversation
+TEST_F(BedrockResponseParserTest, ReasoningAloneIsNotATurn) {
+  auto result = parser_.parse_converse_response(R"({
+    "output": {"message": {"role": "assistant", "content": [
+      {"reasoningContent": {"reasoningText": {"text": "Hm.",
+                                              "signature": "c2lnbmF0dXJl"}}}]}},
+    "stopReason": "end_turn"
+  })");
+
+  EXPECT_TRUE(result.is_success());
+  EXPECT_TRUE(result.text.empty());
+  EXPECT_TRUE(result.tool_calls.empty());
+  EXPECT_TRUE(result.response_messages.empty());
+}
+
 // A tool call without an input has an empty object as its arguments
 TEST_F(BedrockResponseParserTest, ToolCallWithoutInput) {
   auto result = parser_.parse_converse_response(R"({
