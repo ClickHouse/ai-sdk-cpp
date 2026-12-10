@@ -25,6 +25,7 @@ struct GenerateOptions {
   std::optional<int> seed;
   std::optional<double> frequency_penalty;
   std::optional<double> presence_penalty;
+  std::optional<std::string> reasoning_effort;
 
   /// Whether the provider may store the request and its output, for a provider
   /// that takes such a parameter: `store` of OpenAI. When it is not set, a
