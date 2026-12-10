@@ -218,8 +218,11 @@ nlohmann::json OpenAIResponsesRequestBuilder::build_request_json(
   // Use the lowest reasoning effort the model accepts, like the Chat
   // Completions builder, so that the provider-neutral options keep their
   // latency and token budget (`max_tokens` covers reasoning tokens too).
-  if (const auto effort = lowest_reasoning_effort(options.model)) {
-    request["reasoning"] = {{"effort", std::string(*effort)}};
+  if (options.reasoning_effort) {
+    request["reasoning"] = *options.reasoning_effort;
+  }
+  else if (const auto effort = lowest_reasoning_effort(options.model)) {
+    request["reasoning"] = std::string(*effort);
   }
 
   if (options.has_tools()) {
