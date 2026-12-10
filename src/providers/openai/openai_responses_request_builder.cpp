@@ -219,11 +219,11 @@ nlohmann::json OpenAIResponsesRequestBuilder::build_request_json(
   // Completions builder, so that the provider-neutral options keep their
   // latency and token budget (`max_tokens` covers reasoning tokens too).
   if (options.reasoning_effort) {
-    request["reasoning_effort"] = {
+    request["reasoning"] = {
         {"effort", std::string(*options.reasoning_effort)}
     };
   } else if (const auto effort = lowest_reasoning_effort(options.model)) {
-    request["reasoning_effort"] = {{"effort", std::string(*effort)}};
+    request["reasoning"] = {{"effort", std::string(*effort)}};
   }
 
   if (options.has_tools()) {
