@@ -153,9 +153,12 @@ nlohmann::json OpenAIRequestBuilder::build_request_json(
   // exposes Chat Completions semantics, so explicitly request the lowest
   // reasoning effort the model accepts. The accepted values differ between
   // the generations of the family, see `lowest_reasoning_effort`.
-  if (const auto effort = lowest_reasoning_effort(options.model)) {
-    request["reasoning_effort"] = std::string(*effort);
+  if (options.reasoning_effort) {
+    request["reasoning_effort"] = *options.reasoning_effort;
   }
+  else if (const auto effort = lowest_reasoning_effort(options.model)) {
+    request["reasoning_effort"] = std::string(*effort);
+  } 
 
   // Add tools if specified
   if (options.has_tools()) {
