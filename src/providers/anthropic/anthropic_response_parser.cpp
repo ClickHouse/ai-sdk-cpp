@@ -23,13 +23,21 @@ GenerateResult AnthropicResponseParser::parse_success_completion_response(
   // Extract content from the response
   if (response.contains("content") && response["content"].is_array()) {
     std::string full_text;
+    MessageContent turn;
 
     for (const auto& content_block : response["content"]) {
       if (content_block.contains("type")) {
         std::string type = content_block["type"];
 
         if (type == "text" && content_block.contains("text")) {
-          full_text += content_block["text"].get<std::string>();
+          auto text = content_block["text"].get<std::string>();
+          full_text += text;
+          turn.emplace_back(ProviderContentPart{
+              "anthropic",
+              {{"type", "raw_paired_block"}, {"block", content_block}}});
+          turn.emplace_back(TextContentPart{std::move(text)});
+        } else if (type == "thinking" || type == "redacted_thinking") {
+          turn.emplace_back(ProviderContentPart{"anthropic", content_block});
         } else if (type == "tool_use") {
           // Parse Anthropic tool use
           if (content_block.contains("id") && content_block.contains("name") &&
@@ -40,11 +48,19 @@ GenerateResult AnthropicResponseParser::parse_success_completion_response(
 
             ToolCall tool_call(call_id, function_name, arguments);
             result.tool_calls.push_back(tool_call);
+            turn.emplace_back(ProviderContentPart{
+                "anthropic",
+                {{"type", "raw_paired_block"}, {"block", content_block}}});
+            turn.emplace_back(
+                ToolCallContentPart{call_id, function_name, arguments});
 
             ai::logger::log_debug(
                 "Parsed Anthropic tool call: {} with args: {}", function_name,
                 arguments.dump());
           }
+        } else {
+          turn.emplace_back(ProviderContentPart{
+              "anthropic", {{"type", "raw_block"}, {"block", content_block}}});
         }
       }
     }
@@ -55,8 +71,9 @@ GenerateResult AnthropicResponseParser::parse_success_completion_response(
         result.text.length(), result.tool_calls.size());
 
     // Add assistant response to messages
-    if (!result.text.empty()) {
-      result.response_messages.push_back(Message::assistant(result.text));
+    if (!turn.empty()) {
+      result.response_messages.emplace_back(kMessageRoleAssistant,
+                                            std::move(turn));
     }
   }
 
