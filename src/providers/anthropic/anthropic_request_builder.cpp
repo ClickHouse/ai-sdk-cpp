@@ -58,17 +58,85 @@ nlohmann::json AnthropicRequestBuilder::build_request_json(
         auto tool_calls = msg.get_tool_calls();
 
         // Anthropic expects content as array for mixed content or tool calls
-        if (!tool_calls.empty() ||
-            (msg.role == kMessageRoleAssistant && !text_content.empty())) {
+        const bool has_replay_parts = std::any_of(
+            msg.content.begin(), msg.content.end(), [](const auto& part) {
+              const auto* p = std::get_if<ProviderContentPart>(&part);
+              if (!p || p->provider != "anthropic" || !p->data.is_object() ||
+                  !p->data.contains("type") || !p->data["type"].is_string()) {
+                return false;
+              }
+              const auto type = p->data.value("type", "");
+              return type == "thinking" || type == "redacted_thinking" ||
+                     ((type == "raw_block" || type == "raw_paired_block") &&
+                      p->data.contains("block") &&
+                      p->data["block"].is_object());
+            });
+        if (msg.role == kMessageRoleAssistant && has_replay_parts) {
           message["content"] = nlohmann::json::array();
-
-          // Add text content if present
+          std::optional<nlohmann::json> raw_paired_block;
+          for (const auto& part : msg.content) {
+            if (const auto* text = std::get_if<TextContentPart>(&part)) {
+              if (raw_paired_block &&
+                  raw_paired_block->value("type", nlohmann::json()) == "text" &&
+                  raw_paired_block->value("text", nlohmann::json()) ==
+                      text->text) {
+                message["content"].push_back(*raw_paired_block);
+              } else if (!text->text.empty()) {
+                message["content"].push_back(
+                    {{"type", "text"}, {"text", text->text}});
+              }
+              raw_paired_block.reset();
+            } else if (const auto* call =
+                           std::get_if<ToolCallContentPart>(&part)) {
+              if (raw_paired_block &&
+                  raw_paired_block->value("type", nlohmann::json()) ==
+                      "tool_use" &&
+                  raw_paired_block->value("id", nlohmann::json()) == call->id &&
+                  raw_paired_block->value("name", nlohmann::json()) ==
+                      call->tool_name &&
+                  raw_paired_block->value("input", nlohmann::json()) ==
+                      call->arguments) {
+                message["content"].push_back(*raw_paired_block);
+              } else {
+                message["content"].push_back({{"type", "tool_use"},
+                                              {"id", call->id},
+                                              {"name", call->tool_name},
+                                              {"input", call->arguments}});
+              }
+              raw_paired_block.reset();
+            } else if (const auto* provider =
+                           std::get_if<ProviderContentPart>(&part);
+                       provider && provider->provider == "anthropic" &&
+                       provider->data.is_object() &&
+                       provider->data.contains("type") &&
+                       provider->data["type"].is_string()) {
+              raw_paired_block.reset();
+              const auto type = provider->data.value("type", "");
+              if (type == "thinking" || type == "redacted_thinking") {
+                message["content"].push_back(provider->data);
+              } else if ((type == "raw_block" || type == "raw_paired_block") &&
+                         provider->data.contains("block") &&
+                         provider->data["block"].is_object()) {
+                if (type == "raw_block") {
+                  message["content"].push_back(provider->data["block"]);
+                } else {
+                  raw_paired_block = provider->data["block"];
+                }
+              }
+            } else {
+              raw_paired_block.reset();
+            }
+          }
+          if (message["content"].empty()) {
+            continue;
+          }
+        } else if (!tool_calls.empty() || (msg.role == kMessageRoleAssistant &&
+                                           !text_content.empty())) {
+          message["content"] = nlohmann::json::array();
           if (!text_content.empty()) {
             message["content"].push_back(
                 {{"type", "text"}, {"text", text_content}});
           }
-
-          // Add tool use content
           for (const auto& tool_call : tool_calls) {
             message["content"].push_back({{"type", "tool_use"},
                                           {"id", tool_call.id},

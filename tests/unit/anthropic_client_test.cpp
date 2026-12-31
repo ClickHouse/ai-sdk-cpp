@@ -10,12 +10,97 @@
 // Include the real Anthropic client implementation for testing
 #include "providers/anthropic/anthropic_client.h"
 #include "providers/anthropic/anthropic_request_builder.h"
+#include "providers/anthropic/anthropic_response_parser.h"
 
 // Test utilities
 #include "../utils/test_fixtures.h"
 
 namespace ai {
 namespace test {
+
+TEST(AnthropicThinkingReplayTest, PreservesOrderedThinkingAndToolCalls) {
+  const nlohmann::json content = nlohmann::json::array(
+      {{{"type", "thinking"}, {"thinking", ""}, {"signature", "sig"}},
+       {{"type", "text"}, {"text", "Checking"}, {"citations", nullptr}},
+       {{"type", "text"}, {"text", ""}},
+       {{"type", "redacted_thinking"}, {"data", "opaque"}},
+       {{"type", "tool_use"},
+        {"id", "call1"},
+        {"name", "lookup"},
+        {"input", {{"query", "x"}}},
+        {"caller", {{"type", "direct"}}}}});
+  anthropic::AnthropicResponseParser parser;
+  const auto result = parser.parse_success_completion_response(
+      {{"content", content}, {"stop_reason", "tool_use"}});
+  ASSERT_EQ(result.response_messages.size(), 1u);
+  ASSERT_EQ(result.tool_calls.size(), 1u);
+  EXPECT_EQ(result.text, "Checking");
+  GenerateOptions options;
+  options.model = "claude";
+  options.messages = {
+      Message::user("Question"), result.response_messages[0],
+      Message::tool_results({ToolResultContentPart{"call1", "result"}})};
+  anthropic::AnthropicRequestBuilder builder;
+  const auto request = builder.build_request_json(options);
+  ASSERT_EQ(request["messages"].size(), 3u);
+  EXPECT_EQ(request["messages"][1]["content"], content);
+}
+
+TEST(AnthropicThinkingReplayTest, ReplaysToolOnlyTurnAndIgnoresOtherProviders) {
+  const nlohmann::json content = nlohmann::json::array(
+      {{{"type", "thinking"}, {"thinking", ""}, {"signature", "sig"}},
+       {{"type", "tool_use"},
+        {"id", "call1"},
+        {"name", "lookup"},
+        {"input", nlohmann::json::object()}}});
+  anthropic::AnthropicResponseParser parser;
+  auto result = parser.parse_success_completion_response(
+      {{"content", content}, {"stop_reason", "tool_use"}});
+  ASSERT_EQ(result.response_messages.size(), 1u);
+  result.response_messages[0].content.emplace_back(
+      ProviderContentPart{"google", {{"type", "thinking"}}});
+  result.response_messages[0].content.emplace_back(
+      ProviderContentPart{"anthropic", {{"type", nullptr}}});
+  GenerateOptions options;
+  options.model = "claude";
+  options.messages = {result.response_messages[0]};
+  anthropic::AnthropicRequestBuilder builder;
+  EXPECT_EQ(builder.build_request_json(options)["messages"][0]["content"],
+            content);
+}
+
+TEST(AnthropicThinkingReplayTest, MalformedRawPairFallsBackToText) {
+  GenerateOptions options;
+  options.model = "claude";
+  options.messages.emplace_back(
+      kMessageRoleAssistant,
+      MessageContent{ProviderContentPart{
+                         "anthropic",
+                         {{"type", "raw_paired_block"},
+                          {"block", {{"type", "text"}, {"text", nullptr}}}}},
+                     TextContentPart{"ok"}});
+  anthropic::AnthropicRequestBuilder builder;
+  EXPECT_EQ(builder.build_request_json(options)["messages"][0]["content"],
+            nlohmann::json::array({{{"type", "text"}, {"text", "ok"}}}));
+}
+
+TEST(AnthropicThinkingReplayTest, OrdinaryMessagesKeepLegacySerialization) {
+  GenerateOptions options;
+  options.model = "claude";
+  options.messages.emplace_back(
+      kMessageRoleAssistant,
+      MessageContent{
+          TextContentPart{"one"},
+          ToolCallContentPart{"id", "tool", nlohmann::json::object()},
+          TextContentPart{"two"}});
+  anthropic::AnthropicRequestBuilder builder;
+  EXPECT_EQ(builder.build_request_json(options)["messages"][0]["content"],
+            nlohmann::json::array({{{"type", "text"}, {"text", "onetwo"}},
+                                   {{"type", "tool_use"},
+                                    {"id", "id"},
+                                    {"name", "tool"},
+                                    {"input", nlohmann::json::object()}}}));
+}
 
 class AnthropicClientTest : public AnthropicTestFixture {
  protected:

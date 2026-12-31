@@ -46,6 +46,15 @@ int main() {
 
 #### Anthropic Integration
 
+The Anthropic provider keeps thinking and redacted thinking blocks in
+`GenerateResult::response_messages` for tool-result replay. These blocks are
+bound to the conversation prefix that produced them. If the system prompt,
+tools, or earlier messages change, remove the affected thinking blocks before
+reusing the history. Remove the oldest, the newest, or all thinking blocks,
+but not one in the middle; see Anthropic's [prefix check guidance](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks).
+The streaming API emits reasoning deltas but does not provide these replayable
+blocks; use `generate_text` when a tool loop needs to preserve them.
+
 ```cpp
 #include <ai/anthropic.h>
 #include <ai/core.h>
